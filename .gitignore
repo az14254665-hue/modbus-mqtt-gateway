@@ -1,0 +1,51 @@
+# ---- Keil MDK ----
+# 只忽略每次编译都会变的东西。
+# ！！ .uvprojx / .uvoptx / .uvguix 之外的工程文件必须提交，否则换台电脑工程打不开 ！！
+*.uvguix.*
+*.bak
+*.dep
+*.lnp
+*.iex
+*.sct
+*.htm
+*.lst
+*.crf
+*.o
+*.d
+*.axf
+*.elf
+*.hex
+*.bin
+*.map
+*.build_log.htm
+*.scvd
+*.crf
+build/
+Objects/
+Listings/
+DebugConfig/
+RTE/
+
+# ---- CubeMX ----
+# .mxproject 是生成元数据，体积很小，建议提交（记录 .ioc 生成过哪些文件）
+# 只忽略 CubeMX 打点生成的带时间戳备份目录
+*.ioc.bak
+*_backup*/
+gateway_*_*_*_*/
+# 备份目录里还有 CubeMX 自动存的 .ioc，文件名形如 gateway.ioc.20250101_1200，一并忽略
+*.ioc.20*
+
+# ---- 编译产物 / 编辑器 ----
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+Thumbs.db
+desktop.ini
+
+# ---- Python（PC 端模拟从机，M3 才会用到）----
+__pycache__/
+*.pyc
+.venv/
+venv/
