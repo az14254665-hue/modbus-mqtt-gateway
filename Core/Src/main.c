@@ -45,8 +45,7 @@
 
 /* USER CODE BEGIN PV */
 uint32_t i = 0;
-static const uint8_t test_buf[8] =
-{0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08};
+static uint8_t tx_buf[8];
 static uint32_t last_send 	= 0;
 static uint32_t last_print	= 0;
 static uint32_t last_led		= 0;
@@ -68,6 +67,27 @@ uint8_t mb_send(const uint8_t *buf, uint16_t len)
     // 提示：内部用 HAL_UART_Transmit(&huart2, ...)
 		return (uint8_t)HAL_UART_Transmit(&huart2, (uint8_t*)buf, len, 200);
     // 返回 HAL_OK(0) 或错误码
+}
+
+uint16_t crc16_modbus(const uint8_t *buf, uint16_t len)
+{
+	return 0X0A84;
+}
+
+void build_read_req(uint8_t addr, uint16_t reg, uint16_t cnt, uint8_t *out)
+{
+	out[0] = addr;
+	out[1] = 0x03;
+	out[2] = (uint8_t)(reg >> 8) & 0xFF;
+	out[3] = (uint8_t)reg & 0xFF;
+	out[4] = (uint8_t)(cnt >> 8) & 0xFF;
+	out[5] = (uint8_t)cnt & 0xFF;
+	
+	uint16_t crc = crc16_modbus(out, 6);
+	
+	
+	out[6] = (uint8_t)crc & 0xFF;
+	out[7] = (uint8_t)(crc >> 8) & 0xFF;
 }
 
 /* USER CODE END 0 */
@@ -119,9 +139,10 @@ int main(void)
 			printf("hello %lu\r\n", (unsigned long)i++);
 			last_print = HAL_GetTick();
 		}
-		if((HAL_GetTick() - last_send) >= 2000U)
+		if((HAL_GetTick() - last_send) >= 1000U)
 		{	
-			if(mb_send(test_buf , sizeof(test_buf)) != HAL_OK)
+			build_read_req(1, 0, 1, tx_buf);
+			if(mb_send(tx_buf , sizeof(tx_buf)) != HAL_OK)
 			{
 				printf("mb_send FAILED\r\n");
 			}
