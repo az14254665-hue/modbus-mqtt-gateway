@@ -23,7 +23,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include <stdio.h>
+#include "stdio.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -44,7 +44,13 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-	uint32_t i = 0;
+uint32_t i = 0;
+static const uint8_t test_buf[8] =
+{0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08};
+static uint32_t last_send 	= 0;
+static uint32_t last_print	= 0;
+static uint32_t last_led		= 0;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -56,6 +62,14 @@ void SystemClock_Config(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 int fputc(int ch, FILE *f) { HAL_UART_Transmit(&huart6, (uint8_t*)&ch, 1, 10); return ch; }
+
+uint8_t mb_send(const uint8_t *buf, uint16_t len)
+{
+    // 提示：内部用 HAL_UART_Transmit(&huart2, ...)
+		return (uint8_t)HAL_UART_Transmit(&huart2, (uint8_t*)buf, len, 200);
+    // 返回 HAL_OK(0) 或错误码
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -88,8 +102,9 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_USART6_UART_Init();
+  MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
-	
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -97,10 +112,26 @@ int main(void)
   while (1)
   {
     /* USER CODE END WHILE */
-		printf("hello %d\r\n", (unsigned long)i++);
-		HAL_GPIO_TogglePin(GPIOC, LED_Pin);
-		HAL_Delay(500);
+
     /* USER CODE BEGIN 3 */
+		if((HAL_GetTick() - last_print) >= 500U)
+		{
+			printf("hello %lu\r\n", (unsigned long)i++);
+			last_print = HAL_GetTick();
+		}
+		if((HAL_GetTick() - last_send) >= 2000U)
+		{	
+			if(mb_send(test_buf , sizeof(test_buf)) != HAL_OK)
+			{
+				printf("mb_send FAILED\r\n");
+			}
+			last_send = HAL_GetTick();
+		}
+		if((HAL_GetTick() - last_led) >= 500U)
+		{
+			HAL_GPIO_TogglePin(GPIOC, LED_Pin);
+			last_led = HAL_GetTick();
+		}
   }
   /* USER CODE END 3 */
 }
