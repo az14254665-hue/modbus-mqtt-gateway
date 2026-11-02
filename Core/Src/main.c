@@ -49,6 +49,7 @@ static uint8_t tx_buf[8];
 static uint32_t last_send 	= 0;
 static uint32_t last_print	= 0;
 static uint32_t last_led		= 0;
+static uint8_t 	rx_buf[32];
 
 /* USER CODE END PV */
 
@@ -62,10 +63,10 @@ void SystemClock_Config(void);
 /* USER CODE BEGIN 0 */
 int fputc(int ch, FILE *f) { HAL_UART_Transmit(&huart6, (uint8_t*)&ch, 1, 10); return ch; }
 
-uint8_t mb_send(const uint8_t *buf, uint16_t len)
+HAL_StatusTypeDef mb_send(const uint8_t *buf, uint16_t len)
 {
     // 提示：内部用 HAL_UART_Transmit(&huart2, ...)
-		return (uint8_t)HAL_UART_Transmit(&huart2, (uint8_t*)buf, len, 200);
+		return HAL_UART_Transmit(&huart2, (uint8_t*)buf, len, 200);
     // 返回 HAL_OK(0) 或错误码
 }
 
@@ -88,6 +89,15 @@ void build_read_req(uint8_t addr, uint16_t reg, uint16_t cnt, uint8_t *out)
 	
 	out[6] = (uint8_t)crc & 0xFF;
 	out[7] = (uint8_t)(crc >> 8) & 0xFF;
+}
+
+HAL_StatusTypeDef mb_recv(uint8_t *buf, uint16_t len, uint32_t timeout)
+{
+	if(buf == NULL || len == 0U){
+		return HAL_ERROR;
+	}
+	
+	return HAL_UART_Receive(&huart2, buf, len, timeout);
 }
 
 /* USER CODE END 0 */
@@ -145,6 +155,18 @@ int main(void)
 			if(mb_send(tx_buf , sizeof(tx_buf)) != HAL_OK)
 			{
 				printf("mb_send FAILED\r\n");
+			}
+			else
+			{
+				HAL_StatusTypeDef ret = mb_recv(rx_buf, 7, 200U);
+				if(ret != HAL_OK)
+				{
+					printf("mb_recv FAILED, ret = %u\r\n", (unsigned int)ret);
+				}
+				else
+				{
+					printf("RX: %02X %02X %02X %02X %02X %02X %02X\r\n",rx_buf[0], rx_buf[1], rx_buf[2], rx_buf[3], rx_buf[4], rx_buf[5], rx_buf[6]);
+				}
 			}
 			last_send = HAL_GetTick();
 		}
