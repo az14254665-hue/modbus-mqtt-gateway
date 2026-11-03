@@ -111,5 +111,277 @@ Program Size: Code=3452 RO-data=464 RW-data=16 ZI-data=1096
 
 ## 6. 遗留待办
 
-- [ ] 删掉 `MDK-ARM\gateway\`（旧输出目录残留）和 `MDK-ARM\startup_stm32f411xe.lst`
-- [ ] 确认第二块 USB-TTL（M1 需要 USART2 + USART6 同时在线）
+- [x] 删掉 `MDK-ARM\gateway\`（旧输出目录残留）和 `MDK-ARM\startup_stm32f411xe.lst`
+- [x] 第二块 USB-TTL 已到位（M1 起 USART2 + USART6 双口同时在线）
+
+---
+
+# M1 记录 · USART2 发送测试字节
+
+## 硬件
+
+| 项 | 值 |
+|---|---|
+| USB-TTL #1（调试） | 接 PA11/PA12，115200 |
+| USB-TTL #2（Modbus） | 接 PA2/PA3，9600 |
+| 两块型号 | 都是 CH340，**描述一模一样，只能靠 COM 号区分** |
+
+## 验收
+
+- [x] 调试口每 0.5 s 一行 `hello N`
+- [x] Modbus 口每 2 s 一组 `01 02 03 04 05 06 07 08`（HEX）
+- [x] **三路定时解耦验证**：把 Modbus 周期临时改成 50ms，`hello` 和 LED 纹丝不动
+
+## 核心模板（背下来）
+
+```c
+if (HAL_GetTick() - last_x >= period) {
+    干活;
+    last_x = HAL_GetTick();      // ← 只更新自己那个变量
+}
+```
+
+**三条铁律**：`if` 不是 `while`、不用 `HAL_Delay`、**每块只改自己的时间戳**。
+
+## 卡住记录
+
+| 版本 | 错误 | 症状 | 教训 |
+|---|---|---|---|
+| v1 | `while(条件)` 里不更新 `last_send` | 无限发，LED 不跳 | **`while` 条件不变就是死循环** |
+| v2 | `HAL_Delay(500)` 塞回主循环 | 表面能跑，定时精度被污染 | **阻塞式延时 = 裸机定时炸弹** |
+| v3 | `printf` 块里更新了 `last_send` | Modbus 彻底不发 | **复制粘贴时时间戳更新错对象** |
+| v3 | LED 块里又打了一遍 `printf` | hello 变 250ms | 每块只干一件事 |
+| v3 | LED 块漏 `last_led = ...` | LED 疯狂翻转 | 每块必须更新自己的时间戳 |
+
+## 其它学到的
+
+| 项 | 结论 |
+|---|---|
+| `HAL_TIMEOUT` | **值是 `0x03`，单位 ms**。当"无限等待"用 → 8 字节要 8.3ms，3ms 必然超时。**正确是直接传毫秒数 `200`**。真正"无限"是 `HAL_MAX_DELAY = 0xFFFFFFFF` |
+| `Reset and Run` | Keil 魔术棒 → Debug → Settings → Flash Download **必须勾**。不勾 → 下载后芯片停在 halt，必须手动复位 |
+| **DAP-Link 接触不良**（第 2 次） | 两个串口全哑 + LED 不跳 → **M0 已经踩过一次同样的坑**，重插解决 |
+
+> ⚠️ **判据总结**：**"全部功能一起失效"= 物理/下载层。"单个功能失效"= 那个功能自己的问题。**
+> 这个判据让你从"两个串口都哑"直接跳到"查 DAP-Link"，而不是从代码第一行开始猜。
+
+---
+
+# M2 记录 · 手搓 Modbus 帧
+
+## 验收
+
+- [x] `01 03 00 00 00 01 84 0A` 每秒一帧
+- [x] `build_read_req(2, 0x0100, 4, tx_buf)` → `02 03 01 00 00 04 84 0A`
+
+## 帧结构（`01 03 00 00 00 01 84 0A`）
+
+| 位置 | 内容 | 来源 | 人填/算 |
+|---|---|---|---|
+| `[0]` | 从机地址 | 参数 `addr` | 人填 |
+| `[1]` | `0x03` | **写死，唯一固定值** | 人填 |
+| `[2][3]` | 起始地址 高/低 | 参数 `reg` 拆开 | 人填 |
+| `[4][5]` | 数量 高/低 | 参数 `cnt` 拆开 | 人填 |
+| `[6][7]` | CRC 低/高 | `crc16_modbus(out, 6)` | **算出来的** |
+
+**顺序铁律**：先填 `[0]`~`[5]` → 再算 CRC → 再填 `[6][7]`。
+
+## 拆高低字节
+
+```c
+out[2] = (uint8_t)(reg >> 8);    // 高字节
+out[3] = (uint8_t)reg;           // 低字节（赋值给 uint8_t 自动截断低 8 位）
+```
+
+## 卡住记录
+
+| 现象 | 之前以为 | 实际原因 | 教训 |
+|---|---|---|---|
+| 帧变成 `... 0A 84` | CRC 算法错 | **CRC 字段是低字节在前**（和数据区相反） | 手册 M2"卡住时"一节提前写了，还是犯 |
+| `reg = 0x0100` 读出来是寄存器 0 | 以为 `build_read_req` 写错 | **参数声明成 `uint8_t reg`**，16 位地址被静默截断 | **编译器只警告不报错，帧看起来完全合法** |
+
+## 字节序的双重规则（**M6 会再遇到**）
+
+| 数据 | 顺序 |
+|---|---|
+| 寄存器地址 / 数量 / 读回的数据 | **高字节在前**（大端） |
+| **CRC 字段** | **低字节在前**（小端） |
+
+**两处规则相反，是 Modbus 规范本身的不统一，不是 bug。**
+
+## 其它
+
+- **CRC 空壳先写死 `0x0A84`** = 免费的回归测试。M5 实现真算法后，结果必须**仍然**是 `0x0A84`。
+- 函数返回 `void` 而不是状态码：`build_read_req` 只负责"构造"，参数校验是 M4 状态机的事。**一个函数只干一件事。**
+
+---
+
+# M3 记录 · 接通 pymodbus 模拟从机
+
+## 环境
+
+| 项 | 值 |
+|---|---|
+| Python | 3.13.9（Anaconda：`d:\anaconda3\`） |
+| pymodbus | **3.16.1**（手册写的是 3.0 时代，API 大改） |
+| pyserial | 3.5 |
+| 脚本 | `tools/slave.py`（本项目的工具，可提交） |
+
+## 验收
+
+- [x] `RX: 01 03 02 00 0B F9 83`，每秒一对
+- [x] `00 0B` = 11 = `slave.py` 里 `hr[0]`
+- [x] 关掉 `slave.py` → `mb_recv FAILED, ret = 3`（`HAL_TIMEOUT`）
+- [x] **实测阻塞影响**：关掉从机后 `hello` 从 0.5 秒变 **0.66 秒**（10 行 / 6.6 秒）
+
+## pymodbus 3.16 API 对照（**手册里的代码抄了会失败**）
+
+| 手册（3.0 时代） | 你的 3.16.1 |
+|---|---|
+| `ModbusSlaveContext` | **`ModbusDeviceContext`** |
+| `ModbusServerContext(slaves=...)` | `ModbusServerContext(devices=...)` |
+| `framer=ModbusRtuFramer` | `framer=FramerType.RTU` |
+| `ModbusSequentialDataBlock(0, [...])` | **`ModbusSequentialDataBlock(1, [...])`** ← 1 起始 |
+
+## 卡住记录
+
+| 现象 | 实际原因 | 怎么修 |
+|---|---|---|
+| `TypeError: 0 <= address < 65535` | 3.16 的 `ModbusSequentialDataBlock` **address 是 1 起始**（内部 `address-1`） | 传 `1` 表示"从寄存器 0 开始" |
+| `mb_recv` 一直 `FAILED`，但数据其实收到了 | **`mb_recv(rx_buf, sizeof(rx_buf), 200)`**：`sizeof(rx_buf)=32`，但响应帧只有 7 字节 → 等满 32 个永远等不到，200ms 后超时 | frame 长度传 **`7`** |
+| `02` 的含义理解错 | 以为 `RX: 01 03 02 00 0B` 里的 `02` 是"2 个寄存器" | **`02` 是"2 个字节数据"**（1 个寄存器 × 2 字节） |
+
+## 响应帧的字节数陷阱（**M6 核心**）
+
+```
+01 03 02 00 0B F9 83
+      ^^
+      字节数 = 2
+```
+
+**读 1 个寄存器 → 2 个字节**；**读 4 个寄存器 → `08`（8 个字节）**，不是 `04`。
+
+**M6 解析时：`reg_count = rx_buf[2] / 2;`**
+
+## 定位手法
+
+**报错 `TypeError: 0 <= address < 65535` 时，没有搜博客，直接看报错指向的源码：**
+
+```python
+SimData(address - 1, values=values, datatype=DataType.REGISTERS)
+```
+
+**一眼看出是 `-1` 导致的 → 传 0 会变 `-1` → 改成传 1。**
+
+> **第三方库报错时，读报错那一行的源码，比搜博客快。** 这也是为什么手册说"可以问 AI"——但问之前先看源码。
+
+---
+
+# M4 记录 · 状态机 + 超时重传
+
+## 结构
+
+```c
+typedef struct {
+    mb_state_t state;
+    uint8_t    slave_addr;
+    uint16_t   reg;
+    uint16_t   cnt;
+    uint8_t    retry;
+    uint32_t   wait_start;   // 进入 MB_WAIT 的时刻
+    uint8_t    rx_len;       // 已收字节数
+} mb_ctx_t;
+```
+
+**为什么用结构体而不是散装全局变量**：M8 要轮询 4 个从机，`mb_ctx_t mb[4]` 天然支持。散装就要靠 `state[2]`、`retry[2]` 下标相同来隐式关联，容易写错。
+
+**内存对比**：结构体因对齐填充比散装**多几字节**（实测 11 vs 12 字节/实例）。**128KB RAM 里省 4 字节毫无意义，可维护性才是关键。**
+
+## 状态转移表
+
+| 当前状态 | 条件 | 下一状态 | 动作 |
+|---|---|---|---|
+| `MB_IDLE` | `tick - last_send >= 1000` | `MB_TX` | **`retry = 0`、`rx_len = 0`**，造帧 |
+| `MB_TX` | `mb_send` OK | `MB_WAIT` | **`rx_len = 0`**，`wait_start = tick` |
+| `MB_TX` | `mb_send` 失败 | `MB_TX` / `MB_ERROR` | `retry++`，`>= 3` 才报错 |
+| `MB_WAIT` | 收到第 7 个字节 | `MB_DONE` | — |
+| `MB_WAIT` | `tick - wait_start >= 200` | `MB_TX` / `MB_ERROR` | `retry++`，`>= 3` 才报错 |
+| `MB_DONE` | — | `MB_IDLE` | 打印，`last_send = tick` |
+| `MB_ERROR` | — | `MB_IDLE` | 打印，`last_send = tick` |
+
+## 非阻塞接收的核心改写
+
+**M3（阻塞）**：`HAL_UART_Receive(buf, 7, 200)`，一次等 7 个，最多阻塞 200ms。
+
+**M4（非阻塞）**：每次只查 `RXNE` 标志，有数据就收 **1 个**。
+
+```c
+uint8_t mb_byte_available(void)
+{
+    return (__HAL_UART_GET_FLAG(&huart2, UART_FLAG_RXNE) != RESET) ? 1U : 0U;
+}
+
+case MB_WAIT:
+    if (mb_byte_available()) {
+        uint8_t ch;
+        if (HAL_UART_Receive(&huart2, &ch, 1, 1) == HAL_OK) {
+            if (mb.rx_len < sizeof(rx_buf)) rx_buf[mb.rx_len++] = ch;   // 越界保护
+        }
+    }
+    if (mb.rx_len >= 7) { mb.state = MB_DONE; }
+    else if (HAL_GetTick() - mb.wait_start >= 200U) { /* 重试 */ }
+    break;
+```
+
+**认知转变**：**"收一帧"不是原子动作，是"积累 7 次字节可用事件"。** 拆开之后，等待变成可反复检查的条件，不再是阻塞动作。
+
+**`timeout = 1ms` 是安全的**：因为已经确认 `RXNE` 置位，`HAL_UART_Receive` 会立刻读到，不会真等 1ms。
+
+## 实测数据（`hello` 与重试并行，串口助手时间戳）
+
+```
+52.204  hello 288
+52.240  TIMEOUT_WAIT, retry 1
+52.450  TIMEOUT_WAIT, retry 2      ← 210ms
+52.659  TIMEOUT_WAIT, retry 3      ← 209ms
+52.660  SLAVE 1 ERROR              ← 紧跟 retry 3
+52.706  hello 289                  ← 502ms，间隔未受影响
+
+53.708  hello 291
+53.871  TIMEOUT_WAIT, retry 1
+54.081  TIMEOUT_WAIT, retry 2      ← 210ms
+54.209  hello 292                  ← 中途插入，间隔仍 501ms
+54.291  TIMEOUT_WAIT, retry 3      ← 210ms
+54.292  SLAVE 1 ERROR
+
+55.334  RX: 01 03 02 00 0B F9 83   ← 插回后自动恢复
+56.377  RX: ...                    ← 1043ms
+57.422  RX: ...                    ← 1045ms
+58.464  RX: ...                    ← 1042ms
+```
+
+## 关键对比
+
+| 指标 | M3（阻塞） | M4（非阻塞） |
+|---|---|---|
+| 从机离线时 `hello` 间隔 | **0.66 秒** | **0.501 秒** |
+| 差值 | +160ms/行 | 0 |
+| 重试周期 | 无重试 | **210ms（±10ms）** |
+| 自动恢复 | — | ✅ 不按复位 |
+
+**这 159ms 的差值，就是"把等待从主循环里拿掉"换来的。**
+
+## 卡住记录
+
+| 现象 | 实际原因 | 怎么修 |
+|---|---|---|
+| `mb.retry++` 后不回到 `MB_TX` | 重试计数涨了但状态没变，`MB_WAIT` 每圈都判断超时，**3 次瞬间用完** | 重试必须 `mb.state = MB_TX` 并把 `wait_start` 重置 |
+| `RXNE + 1ms 超时` 会不会收不到 | 不会。**已确认 `RXNE` 置位**才调 `HAL_UART_Receive`，会立刻返回 | — |
+| `mb.retry` 只在 1、2 时打印，没有 `retry 3` | `printf` 放在 `else` 分支里 | 把 `printf` 提到 `if` 判断之前 |
+| **`SLAVE 1 ERROR` 被切成两行** | `printf` 逐字节发（每个字符一次 `HAL_UART_Transmit`）。115200 下一个字符 87µs，22 字符的 `retry 3` 刚打完，`SLAVE 1 ERROR` 立刻接上，串口助手换行没跟上 | **不是 bug**。M10 换 DMA 环形缓冲后自动消失 |
+
+> **`SLAVE 1 ERROR` 被切行这条，是 M10 换 DMA 的直接理由之一。**
+
+## 遗留改进点
+
+- [ ] `timeout = 1` 在 `HAL_UART_Receive` 里其实不会真的等 1ms（因为 RXNE 已置位），但**建议 M10 后统一换成"回调 + 环形缓冲"**，彻底摆脱逐字节轮询
+- [ ] M10 时如果发现自己还在用轮询方式收数据，说明没用上 `HAL_UARTEx_ReceiveToIdle_DMA`
