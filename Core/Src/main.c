@@ -28,6 +28,14 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+typedef enum
+{
+    MB_IDLE = 0,
+    MB_TX,
+    MB_WAIT,
+    MB_DONE,
+    MB_ERROR
+} mb_state_t;
 
 /* USER CODE END PTD */
 
@@ -51,6 +59,18 @@ static uint32_t last_print	= 0;
 static uint32_t last_led		= 0;
 static uint8_t 	rx_buf[32];
 
+typedef struct
+{
+	mb_state_t 	state;
+	uint8_t			slave_addr;
+	uint16_t		reg;
+	uint16_t		cnt;
+	uint8_t			retry;
+	uint32_t		wait_start;
+	uint8_t 		rx_len;
+}mb_ctx_t;
+
+static mb_ctx_t mb;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -65,9 +85,7 @@ int fputc(int ch, FILE *f) { HAL_UART_Transmit(&huart6, (uint8_t*)&ch, 1, 10); r
 
 HAL_StatusTypeDef mb_send(const uint8_t *buf, uint16_t len)
 {
-    // 提示：内部用 HAL_UART_Transmit(&huart2, ...)
 		return HAL_UART_Transmit(&huart2, (uint8_t*)buf, len, 200);
-    // 返回 HAL_OK(0) 或错误码
 }
 
 uint16_t crc16_modbus(const uint8_t *buf, uint16_t len)
@@ -86,7 +104,6 @@ void build_read_req(uint8_t addr, uint16_t reg, uint16_t cnt, uint8_t *out)
 	
 	uint16_t crc = crc16_modbus(out, 6);
 	
-	
 	out[6] = (uint8_t)crc & 0xFF;
 	out[7] = (uint8_t)(crc >> 8) & 0xFF;
 }
@@ -96,10 +113,92 @@ HAL_StatusTypeDef mb_recv(uint8_t *buf, uint16_t len, uint32_t timeout)
 	if(buf == NULL || len == 0U){
 		return HAL_ERROR;
 	}
-	
 	return HAL_UART_Receive(&huart2, buf, len, timeout);
 }
 
+uint8_t mb_byte_available(void)
+{
+    return (__HAL_UART_GET_FLAG(&huart2, UART_FLAG_RXNE) != RESET) ? 1U : 0U;
+}
+
+void mb_poll(void)
+{
+    switch (mb.state)
+    {
+    case MB_IDLE:
+				if((HAL_GetTick() - last_send) >= 1000U)
+				{
+					mb.retry 	= 0;
+					mb.rx_len	= 0;
+					build_read_req(mb.slave_addr, mb.reg, mb.cnt, tx_buf);
+					mb.state = MB_TX;
+				}
+				break;
+    case MB_TX:
+				if(mb_send(tx_buf, sizeof(tx_buf)) == HAL_OK)
+				{
+					mb.rx_len = 0;
+					mb.wait_start = HAL_GetTick();
+					mb.state = MB_WAIT;
+				}
+				else
+				{
+					mb.retry ++;
+					printf("TIMEOUT_TX, retry %u\r\n", mb.retry);
+					if(mb.retry >= 3)
+						mb.state = MB_ERROR;
+				}
+        break;
+
+    case MB_WAIT:
+				if (mb_byte_available())
+				{
+					uint8_t ch;
+					if(HAL_UART_Receive(&huart2, &ch, 1, 1) == HAL_OK)
+					{
+						if(mb.rx_len < sizeof(rx_buf))
+							rx_buf[mb.rx_len++] = ch;
+					}
+				}
+				if(mb.rx_len >= 7)
+				{
+					mb.state = MB_DONE;
+				}
+				else if((HAL_GetTick () - mb.wait_start) >= 200U)
+				{
+					mb.retry ++;
+					printf("TIMEOUT_WAIT, retry %u\r\n", mb.retry);
+					if(mb.retry >= 3)
+					{
+						mb.state = MB_ERROR;
+					}
+					else
+					{
+						mb.rx_len = 0;
+						mb.state  = MB_TX;
+					}
+				}
+        break;
+
+    case MB_DONE:
+				printf("RX: %02X %02X %02X %02X %02X %02X %02X\r\n", rx_buf[0], rx_buf[1], rx_buf[2], rx_buf[3], rx_buf[4], rx_buf[5], rx_buf[6]);
+				last_send = HAL_GetTick();
+				mb.retry = 0;
+				mb.state = MB_IDLE;
+        break;
+
+    case MB_ERROR:
+			printf("SLAVE %u ERROR\r\n", mb.slave_addr);
+				last_send = HAL_GetTick();
+				mb.retry = 0;
+				mb.state = MB_IDLE;
+        break;
+
+    default:
+        mb.state = MB_IDLE;
+        break;
+    }
+}
 /* USER CODE END 0 */
 
 /**
@@ -134,7 +233,9 @@ int main(void)
   MX_USART6_UART_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
-
+	mb.slave_addr = 1;
+	mb.reg				= 0;
+	mb.cnt				= 1;
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -149,27 +250,9 @@ int main(void)
 			printf("hello %lu\r\n", (unsigned long)i++);
 			last_print = HAL_GetTick();
 		}
-		if((HAL_GetTick() - last_send) >= 1000U)
-		{	
-			build_read_req(1, 0, 1, tx_buf);
-			if(mb_send(tx_buf , sizeof(tx_buf)) != HAL_OK)
-			{
-				printf("mb_send FAILED\r\n");
-			}
-			else
-			{
-				HAL_StatusTypeDef ret = mb_recv(rx_buf, 7, 200U);
-				if(ret != HAL_OK)
-				{
-					printf("mb_recv FAILED, ret = %u\r\n", (unsigned int)ret);
-				}
-				else
-				{
-					printf("RX: %02X %02X %02X %02X %02X %02X %02X\r\n",rx_buf[0], rx_buf[1], rx_buf[2], rx_buf[3], rx_buf[4], rx_buf[5], rx_buf[6]);
-				}
-			}
-			last_send = HAL_GetTick();
-		}
+		
+		mb_poll();
+		
 		if((HAL_GetTick() - last_led) >= 500U)
 		{
 			HAL_GPIO_TogglePin(GPIOC, LED_Pin);
