@@ -71,6 +71,7 @@ typedef struct
 }mb_ctx_t;
 
 static mb_ctx_t mb;
+static uint16_t crc16_table[256];
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -99,10 +100,34 @@ uint16_t crc16_modbus(const uint8_t *buf, uint16_t len)
 			if(crc & 0x0001)
 				crc = (crc >> 1) ^ 0xA001;
 			else 
-				crc = crc >> 1;
+				crc >>= 1;
 		}
 	}
 	return crc;
+}
+
+void crc16_init_table(void)
+{
+    for (uint16_t i = 0; i < 256; i++) {
+        uint16_t crc = i;
+        for (uint8_t b = 0; b < 8; b++) {
+					if (crc & 1) 
+						crc = (crc >> 1) ^ 0xA001; 
+					else 
+						crc >>= 1;
+        }
+        crc16_table[i] = crc;
+    }
+}
+
+uint16_t crc16_modbus_table(const uint8_t *buf, uint16_t len)
+{
+    uint16_t crc = 0xFFFF;
+    for (uint16_t i = 0; i < len; i++) {
+			uint8_t index = (crc ^ buf[i]) & 0xFF;
+			crc = (crc >> 8) ^ crc16_table[index];
+    }
+    return crc;
 }
 
 void build_read_req(uint8_t addr, uint16_t reg, uint16_t cnt, uint8_t *out)
@@ -245,9 +270,11 @@ int main(void)
   MX_USART6_UART_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
+	crc16_init_table();
 	mb.slave_addr = 1;
 	mb.reg        = 0;
 	mb.cnt        = 1;
+/* USER CODE END 2 */
   /* USER CODE END 2 */
 
   /* Infinite loop */

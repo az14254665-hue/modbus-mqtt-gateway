@@ -5,15 +5,15 @@
 
 ## 0. 已定死的硬件事实（核对过，不要再推翻）
 
-| 事实 | 依据 |
-|---|---|
-| 芯片封装 **STM32F411CEUx / UFQFPN48** | CubeMX 引脚图 + 板子丝印 |
-| **UFQFPN48 没有 PA9 / PA10**（CubeMX 里灰色是"封装没有"，不是"被占用"） | 数据手册引脚复用表 |
-| 板上排针丝印有 A9/A10，但芯片上没这两个引脚 → **这两根排针大概率悬空，不用** | 原理图 Header2 vs UFQFPN48 引脚表 |
-| **USART6 在 P4 封装上只有 PA11/PA12 一组**（PC6/PC7 在 P4 上不存在） | 数据手册 AF8 表 |
+| 事实                                                       | 依据                            |
+| -------------------------------------------------------- | ----------------------------- |
+| 芯片封装 **STM32F411CEUx / UFQFPN48**                        | CubeMX 引脚图 + 板子丝印             |
+| **UFQFPN48 没有 PA9 / PA10**（CubeMX 里灰色是"封装没有"，不是"被占用"）    | 数据手册引脚复用表                     |
+| 板上排针丝印有 A9/A10，但芯片上没这两个引脚 → **这两根排针大概率悬空，不用**            | 原理图 Header2 vs UFQFPN48 引脚表   |
+| **USART6 在 P4 封装上只有 PA11/PA12 一组**（PC6/PC7 在 P4 上不存在）    | 数据手册 AF8 表                    |
 | **PA11/PA12 = USB D-/D+**，板上 USB-C 的 D-/D+ 经 10Ω 直连到这两个脚 | 黑药丸原理图（WeAct Black Pill V2.0） |
-| 黑药丸 +5V 排针直连 USB 5V，无保护 → **USB 和外接电源不能同时接** | 同上 |
-| DAP-Link **外挂式、可拔**，只占 SWD 四线，和所有 USART 零冲突 | 实物确认 |
+| 黑药丸 +5V 排针直连 USB 5V，无保护 → **USB 和外接电源不能同时接**             | 同上                            |
+| DAP-Link **外挂式、可拔**，只占 SWD 四线，和所有 USART 零冲突              | 实物确认                          |
 
 **由此得出的本项目约束：**
 
@@ -23,38 +23,38 @@
 
 ## 1. 硬件
 
-| 项 | 值 |
-|---|---|
-| 开发板型号 | STM32F411CEU6 黑药丸（WeAct 类） |
-| 晶振 HSE 频率 | **25** MHz（F411 旁金属壳晶振；DAP-Link 上那颗 8.000 是 DAP-Link 自己 MCU 用的，**与 CubeMX 无关**） |
-| PLL 参数 | PLLM=25 / PLLN=200 / PLLP=2 / PLLQ=4 → SYSCLK **100MHz** |
-| LED 引脚 / 点亮电平 | PC13 / **灌电流点亮（低电平亮）** |
-| 调试串口 | USART6 → TX=PA11, RX=PA12 |
-| 下载器 | DAP-Link（**外挂式，可拔**），走 SWD：3.3V / SWDIO=PA13 / SWCLK=PA14 / GND |
-| USB-TTL 模块 | 外接（接 PA11/PA12），型号：______ |
-| 用的 COM 口号（串口助手） | COM___ |
-| USB-C 状态 | **全程不插线** |
+| 项               | 值                                                                               |
+| --------------- | ------------------------------------------------------------------------------- |
+| 开发板型号           | STM32F411CEU6 黑药丸（WeAct 类）                                                      |
+| 晶振 HSE 频率       | **25** MHz（F411 旁金属壳晶振；DAP-Link 上那颗 8.000 是 DAP-Link 自己 MCU 用的，**与 CubeMX 无关**） |
+| PLL 参数          | PLLM=25 / PLLN=200 / PLLP=2 / PLLQ=4 → SYSCLK **100MHz**                        |
+| LED 引脚 / 点亮电平   | PC13 / **灌电流点亮（低电平亮）**                                                          |
+| 调试串口            | USART6 → TX=PA11, RX=PA12                                                       |
+| 下载器             | DAP-Link（**外挂式，可拔**），走 SWD：3.3V / SWDIO=PA13 / SWCLK=PA14 / GND                 |
+| USB-TTL 模块      | 外接（接 PA11/PA12），型号：______                                                       |
+| 用的 COM 口号（串口助手） | COM___                                                                          |
+| USB-C 状态        | **全程不插线**                                                                       |
 
 > ⚠️ 接线纪律：**DAP-Link 用 SWD 四线，USB-TTL 用 TX/RX/GND 三线，两套各自独立。**
 > USB-TTL 的 VCC 不接（避免和 DAP-Link 的 3.3V 打架）。
 
 ## 2. CubeMX / Keil 配置快照
 
-| 项 | 值 |
-|---|---|
-| CubeMX 版本 | |
-| 芯片型号 | STM32F411CEUx |
-| HSE 时钟源 | 25 MHz |
-| HCLK | 100 MHz |
-| APB1 预分频 | **/2**（→ APB1 = 50MHz，**M1 算 USART2 波特率要用这个数**） |
-| SysTick 时钟源 | HCLK / 1 |
-| Debug 接口（SYS） | Serial Wire |
-| USART6 波特率 / 格式 | 115200 8N1 |
-| 代码生成 "Copy all used libraries into the project folder" | 是 |
-| Keil Use MicroLIB | **是**（`useUlib=1`） |
-| Keil Optimization | **Level 0（`-O0`，`Optim=2`）** ← 为了 M7/M10 能单步调试；**M12 做性能测量时要抬回 `-O3 -Otime`** |
-| 输出目录 | `MDK-ARM\objects\` |
-| `core.autocrlf` | `true`（Windows 标准；1300+ 条 `LF will be replaced by CRLF` 是通知不是错误） |
+| 项                                                      | 值                                                                             |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| CubeMX 版本                                              |                                                                               |
+| 芯片型号                                                   | STM32F411CEUx                                                                 |
+| HSE 时钟源                                                | 25 MHz                                                                        |
+| HCLK                                                   | 100 MHz                                                                       |
+| APB1 预分频                                               | **/2**（→ APB1 = 50MHz，**M1 算 USART2 波特率要用这个数**）                               |
+| SysTick 时钟源                                            | HCLK / 1                                                                      |
+| Debug 接口（SYS）                                          | Serial Wire                                                                   |
+| USART6 波特率 / 格式                                        | 115200 8N1                                                                    |
+| 代码生成 "Copy all used libraries into the project folder" | 是                                                                             |
+| Keil Use MicroLIB                                      | **是**（`useUlib=1`）                                                            |
+| Keil Optimization                                      | **Level 0（`-O0`，`Optim=2`）** ← 为了 M7/M10 能单步调试；**M12 做性能测量时要抬回 `-O3 -Otime`** |
+| 输出目录                                                   | `MDK-ARM\objects\`                                                            |
+| `core.autocrlf`                                        | `true`（Windows 标准；1300+ 条 `LF will be replaced by CRLF` 是通知不是错误）              |
 
 ## 3. 验收现象 —— ✅ 全部通过
 
@@ -94,18 +94,18 @@ Program Size: Code=3452 RO-data=464 RW-data=16 ZI-data=1096
 
 ## 5. 卡住记录（卡了就写，不卡写"无"）
 
-| 现象 | 怀疑的原因 | 实际原因 | 怎么修好的 |
-|---|---|---|---|
-| CubeMX 里 PA9/PA10 是灰色，配不了 USART1 | 以为是被外设占用 | **UFQFPN48 封装没有这两个引脚** | 改用 USART6(PA11/PA12) |
-| 板上丝印有 A9/A10 却用不了 | 丝印误导 | 排针丝印沿用了 F103 版布局 | 改用 CubeMX 能分配的口 |
-| CubeMX 生成出 `gateway\gateway\Core` 套娃 | 以为 Location 就是最终目录 | **`Project Location` 是父目录，它会自动再加一层 Project Name** | 关 Keil+CubeMX，把内层内容剪到仓库根（相对路径 `../Core/...` 不断） |
-| `uart_flag` 替换了启动文件路径 | 以为工程文件坏了要重做 | `.uvprojx` 里 `startup_stm32f411xe.s` 被改成了 `uart_flag` | 改回 `startup_stm32f411xe.s` |
-| `Flash Download failed - Target DLL has been cancelled` | 先怀疑 DAP-Link / 芯片锁死 | **① 输出目录指向已删的套娃目录 ② 板子接触不良**（两个独立原因叠加） | 输出目录改回、重插 DAP-Link |
-| 串口收不到 `hello`，`i` 报 `unreferenced` | 以为串口引脚错 | **`printf` 那一行被注释掉了** | 打开注释 |
-| `hello 255` 之后回到 `hello 0` | 以为程序死机/复位 | **`uint8_t i` 溢出回绕** | 改 `uint32_t` + `%lu` |
-| `git push` 报 `400` | 以为 token 或权限问题 | **URL 里的占位符 `<你的GitHub用户名>` 原样没替换** | `git remote set-url` 换成真实用户名 |
-| `git push` 报 `Failed to connect ... after 21079 ms` | 以为 git 配置坏 | **校园网（10.183.x.x）对 GitHub 的连通性问题**；`Test-NetConnection` 通但 git 不通 | 换网络 / 走代理后推送成功 |
-| `git add` 刷屏 1300+ 条 `LF will be replaced by CRLF` | 以为 git 报错 | **只是 Windows 换行符通知，不是错误** | 忽略 |
+| 现象                                                      | 怀疑的原因               | 实际原因                                                              | 怎么修好的                                           |
+| ------------------------------------------------------- | ------------------- | ----------------------------------------------------------------- | ----------------------------------------------- |
+| CubeMX 里 PA9/PA10 是灰色，配不了 USART1                        | 以为是被外设占用            | **UFQFPN48 封装没有这两个引脚**                                            | 改用 USART6(PA11/PA12)                            |
+| 板上丝印有 A9/A10 却用不了                                       | 丝印误导                | 排针丝印沿用了 F103 版布局                                                  | 改用 CubeMX 能分配的口                                 |
+| CubeMX 生成出 `gateway\gateway\Core` 套娃                    | 以为 Location 就是最终目录  | **`Project Location` 是父目录，它会自动再加一层 Project Name**                 | 关 Keil+CubeMX，把内层内容剪到仓库根（相对路径 `../Core/...` 不断） |
+| `uart_flag` 替换了启动文件路径                                   | 以为工程文件坏了要重做         | `.uvprojx` 里 `startup_stm32f411xe.s` 被改成了 `uart_flag`             | 改回 `startup_stm32f411xe.s`                      |
+| `Flash Download failed - Target DLL has been cancelled` | 先怀疑 DAP-Link / 芯片锁死 | **① 输出目录指向已删的套娃目录 ② 板子接触不良**（两个独立原因叠加）                            | 输出目录改回、重插 DAP-Link                              |
+| 串口收不到 `hello`，`i` 报 `unreferenced`                      | 以为串口引脚错             | **`printf` 那一行被注释掉了**                                             | 打开注释                                            |
+| `hello 255` 之后回到 `hello 0`                              | 以为程序死机/复位           | **`uint8_t i` 溢出回绕**                                              | 改 `uint32_t` + `%lu`                            |
+| `git push` 报 `400`                                      | 以为 token 或权限问题      | **URL 里的占位符 `<你的GitHub用户名>` 原样没替换**                               | `git remote set-url` 换成真实用户名                    |
+| `git push` 报 `Failed to connect ... after 21079 ms`     | 以为 git 配置坏          | **校园网（10.183.x.x）对 GitHub 的连通性问题**；`Test-NetConnection` 通但 git 不通 | 换网络 / 走代理后推送成功                                  |
+| `git add` 刷屏 1300+ 条 `LF will be replaced by CRLF`      | 以为 git 报错           | **只是 Windows 换行符通知，不是错误**                                         | 忽略                                              |
 
 > **最有价值的一条**：`Flash Download failed` 那次是**两个独立原因叠加**——输出目录错误 + 板子接触不良。单独任一个都足以失败，所以修了一个还是失败，容易怀疑自己改错了。**面试讲"最难调的 bug"时这是标准素材。**
 
@@ -120,11 +120,11 @@ Program Size: Code=3452 RO-data=464 RW-data=16 ZI-data=1096
 
 ## 硬件
 
-| 项 | 值 |
-|---|---|
-| USB-TTL #1（调试） | 接 PA11/PA12，115200 |
-| USB-TTL #2（Modbus） | 接 PA2/PA3，9600 |
-| 两块型号 | 都是 CH340，**描述一模一样，只能靠 COM 号区分** |
+| 项                  | 值                               |
+| ------------------ | ------------------------------- |
+| USB-TTL #1（调试）     | 接 PA11/PA12，115200              |
+| USB-TTL #2（Modbus） | 接 PA2/PA3，9600                  |
+| 两块型号               | 都是 CH340，**描述一模一样，只能靠 COM 号区分** |
 
 ## 验收
 
@@ -145,21 +145,21 @@ if (HAL_GetTick() - last_x >= period) {
 
 ## 卡住记录
 
-| 版本 | 错误 | 症状 | 教训 |
-|---|---|---|---|
-| v1 | `while(条件)` 里不更新 `last_send` | 无限发，LED 不跳 | **`while` 条件不变就是死循环** |
-| v2 | `HAL_Delay(500)` 塞回主循环 | 表面能跑，定时精度被污染 | **阻塞式延时 = 裸机定时炸弹** |
-| v3 | `printf` 块里更新了 `last_send` | Modbus 彻底不发 | **复制粘贴时时间戳更新错对象** |
-| v3 | LED 块里又打了一遍 `printf` | hello 变 250ms | 每块只干一件事 |
-| v3 | LED 块漏 `last_led = ...` | LED 疯狂翻转 | 每块必须更新自己的时间戳 |
+| 版本  | 错误                           | 症状            | 教训                    |
+| --- | ---------------------------- | ------------- | --------------------- |
+| v1  | `while(条件)` 里不更新 `last_send` | 无限发，LED 不跳    | **`while` 条件不变就是死循环** |
+| v2  | `HAL_Delay(500)` 塞回主循环       | 表面能跑，定时精度被污染  | **阻塞式延时 = 裸机定时炸弹**    |
+| v3  | `printf` 块里更新了 `last_send`   | Modbus 彻底不发   | **复制粘贴时时间戳更新错对象**     |
+| v3  | LED 块里又打了一遍 `printf`         | hello 变 250ms | 每块只干一件事               |
+| v3  | LED 块漏 `last_led = ...`      | LED 疯狂翻转      | 每块必须更新自己的时间戳          |
 
 ## 其它学到的
 
-| 项 | 结论 |
-|---|---|
-| `HAL_TIMEOUT` | **值是 `0x03`，单位 ms**。当"无限等待"用 → 8 字节要 8.3ms，3ms 必然超时。**正确是直接传毫秒数 `200`**。真正"无限"是 `HAL_MAX_DELAY = 0xFFFFFFFF` |
-| `Reset and Run` | Keil 魔术棒 → Debug → Settings → Flash Download **必须勾**。不勾 → 下载后芯片停在 halt，必须手动复位 |
-| **DAP-Link 接触不良**（第 2 次） | 两个串口全哑 + LED 不跳 → **M0 已经踩过一次同样的坑**，重插解决 |
+| 项                        | 结论                                                                                                           |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `HAL_TIMEOUT`            | **值是 `0x03`，单位 ms**。当"无限等待"用 → 8 字节要 8.3ms，3ms 必然超时。**正确是直接传毫秒数 `200`**。真正"无限"是 `HAL_MAX_DELAY = 0xFFFFFFFF` |
+| `Reset and Run`          | Keil 魔术棒 → Debug → Settings → Flash Download **必须勾**。不勾 → 下载后芯片停在 halt，必须手动复位                                |
+| **DAP-Link 接触不良**（第 2 次） | 两个串口全哑 + LED 不跳 → **M0 已经踩过一次同样的坑**，重插解决                                                                     |
 
 > ⚠️ **判据总结**：**"全部功能一起失效"= 物理/下载层。"单个功能失效"= 那个功能自己的问题。**
 > 这个判据让你从"两个串口都哑"直接跳到"查 DAP-Link"，而不是从代码第一行开始猜。
@@ -175,13 +175,13 @@ if (HAL_GetTick() - last_x >= period) {
 
 ## 帧结构（`01 03 00 00 00 01 84 0A`）
 
-| 位置 | 内容 | 来源 | 人填/算 |
-|---|---|---|---|
-| `[0]` | 从机地址 | 参数 `addr` | 人填 |
-| `[1]` | `0x03` | **写死，唯一固定值** | 人填 |
-| `[2][3]` | 起始地址 高/低 | 参数 `reg` 拆开 | 人填 |
-| `[4][5]` | 数量 高/低 | 参数 `cnt` 拆开 | 人填 |
-| `[6][7]` | CRC 低/高 | `crc16_modbus(out, 6)` | **算出来的** |
+| 位置       | 内容       | 来源                     | 人填/算     |
+| -------- | -------- | ---------------------- | -------- |
+| `[0]`    | 从机地址     | 参数 `addr`              | 人填       |
+| `[1]`    | `0x03`   | **写死，唯一固定值**           | 人填       |
+| `[2][3]` | 起始地址 高/低 | 参数 `reg` 拆开            | 人填       |
+| `[4][5]` | 数量 高/低   | 参数 `cnt` 拆开            | 人填       |
+| `[6][7]` | CRC 低/高  | `crc16_modbus(out, 6)` | **算出来的** |
 
 **顺序铁律**：先填 `[0]`~`[5]` → 再算 CRC → 再填 `[6][7]`。
 
@@ -194,17 +194,17 @@ out[3] = (uint8_t)reg;           // 低字节（赋值给 uint8_t 自动截断�
 
 ## 卡住记录
 
-| 现象 | 之前以为 | 实际原因 | 教训 |
-|---|---|---|---|
-| 帧变成 `... 0A 84` | CRC 算法错 | **CRC 字段是低字节在前**（和数据区相反） | 手册 M2"卡住时"一节提前写了，还是犯 |
+| 现象                       | 之前以为                   | 实际原因                                | 教训                     |
+| ------------------------ | ---------------------- | ----------------------------------- | ---------------------- |
+| 帧变成 `... 0A 84`          | CRC 算法错                | **CRC 字段是低字节在前**（和数据区相反）            | 手册 M2"卡住时"一节提前写了，还是犯   |
 | `reg = 0x0100` 读出来是寄存器 0 | 以为 `build_read_req` 写错 | **参数声明成 `uint8_t reg`**，16 位地址被静默截断 | **编译器只警告不报错，帧看起来完全合法** |
 
 ## 字节序的双重规则（**M6 会再遇到**）
 
-| 数据 | 顺序 |
-|---|---|
+| 数据                 | 顺序            |
+| ------------------ | ------------- |
 | 寄存器地址 / 数量 / 读回的数据 | **高字节在前**（大端） |
-| **CRC 字段** | **低字节在前**（小端） |
+| **CRC 字段**         | **低字节在前**（小端） |
 
 **两处规则相反，是 Modbus 规范本身的不统一，不是 bug。**
 
@@ -219,12 +219,12 @@ out[3] = (uint8_t)reg;           // 低字节（赋值给 uint8_t 自动截断�
 
 ## 环境
 
-| 项 | 值 |
-|---|---|
-| Python | 3.13.9（Anaconda：`d:\anaconda3\`） |
-| pymodbus | **3.16.1**（手册写的是 3.0 时代，API 大改） |
-| pyserial | 3.5 |
-| 脚本 | `tools/slave.py`（本项目的工具，可提交） |
+| 项        | 值                                |
+| -------- | -------------------------------- |
+| Python   | 3.13.9（Anaconda：`d:\anaconda3\`） |
+| pymodbus | **3.16.1**（手册写的是 3.0 时代，API 大改）  |
+| pyserial | 3.5                              |
+| 脚本       | `tools/slave.py`（本项目的工具，可提交）     |
 
 ## 验收
 
@@ -235,20 +235,20 @@ out[3] = (uint8_t)reg;           // 低字节（赋值给 uint8_t 自动截断�
 
 ## pymodbus 3.16 API 对照（**手册里的代码抄了会失败**）
 
-| 手册（3.0 时代） | 你的 3.16.1 |
-|---|---|
-| `ModbusSlaveContext` | **`ModbusDeviceContext`** |
-| `ModbusServerContext(slaves=...)` | `ModbusServerContext(devices=...)` |
-| `framer=ModbusRtuFramer` | `framer=FramerType.RTU` |
+| 手册（3.0 时代）                            | 你的 3.16.1                                        |
+| ------------------------------------- | ------------------------------------------------ |
+| `ModbusSlaveContext`                  | **`ModbusDeviceContext`**                        |
+| `ModbusServerContext(slaves=...)`     | `ModbusServerContext(devices=...)`               |
+| `framer=ModbusRtuFramer`              | `framer=FramerType.RTU`                          |
 | `ModbusSequentialDataBlock(0, [...])` | **`ModbusSequentialDataBlock(1, [...])`** ← 1 起始 |
 
 ## 卡住记录
 
-| 现象 | 实际原因 | 怎么修 |
-|---|---|---|
-| `TypeError: 0 <= address < 65535` | 3.16 的 `ModbusSequentialDataBlock` **address 是 1 起始**（内部 `address-1`） | 传 `1` 表示"从寄存器 0 开始" |
-| `mb_recv` 一直 `FAILED`，但数据其实收到了 | **`mb_recv(rx_buf, sizeof(rx_buf), 200)`**：`sizeof(rx_buf)=32`，但响应帧只有 7 字节 → 等满 32 个永远等不到，200ms 后超时 | frame 长度传 **`7`** |
-| `02` 的含义理解错 | 以为 `RX: 01 03 02 00 0B` 里的 `02` 是"2 个寄存器" | **`02` 是"2 个字节数据"**（1 个寄存器 × 2 字节） |
+| 现象                                | 实际原因                                                                                                | 怎么修                                |
+| --------------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| `TypeError: 0 <= address < 65535` | 3.16 的 `ModbusSequentialDataBlock` **address 是 1 起始**（内部 `address-1`）                               | 传 `1` 表示"从寄存器 0 开始"                |
+| `mb_recv` 一直 `FAILED`，但数据其实收到了    | **`mb_recv(rx_buf, sizeof(rx_buf), 200)`**：`sizeof(rx_buf)=32`，但响应帧只有 7 字节 → 等满 32 个永远等不到，200ms 后超时 | frame 长度传 **`7`**                  |
+| `02` 的含义理解错                       | 以为 `RX: 01 03 02 00 0B` 里的 `02` 是"2 个寄存器"                                                           | **`02` 是"2 个字节数据"**（1 个寄存器 × 2 字节） |
 
 ## 响应帧的字节数陷阱（**M6 核心**）
 
@@ -298,15 +298,15 @@ typedef struct {
 
 ## 状态转移表
 
-| 当前状态 | 条件 | 下一状态 | 动作 |
-|---|---|---|---|
-| `MB_IDLE` | `tick - last_send >= 1000` | `MB_TX` | **`retry = 0`、`rx_len = 0`**，造帧 |
-| `MB_TX` | `mb_send` OK | `MB_WAIT` | **`rx_len = 0`**，`wait_start = tick` |
-| `MB_TX` | `mb_send` 失败 | `MB_TX` / `MB_ERROR` | `retry++`，`>= 3` 才报错 |
-| `MB_WAIT` | 收到第 7 个字节 | `MB_DONE` | — |
-| `MB_WAIT` | `tick - wait_start >= 200` | `MB_TX` / `MB_ERROR` | `retry++`，`>= 3` 才报错 |
-| `MB_DONE` | — | `MB_IDLE` | 打印，`last_send = tick` |
-| `MB_ERROR` | — | `MB_IDLE` | 打印，`last_send = tick` |
+| 当前状态       | 条件                         | 下一状态                 | 动作                                   |
+| ---------- | -------------------------- | -------------------- | ------------------------------------ |
+| `MB_IDLE`  | `tick - last_send >= 1000` | `MB_TX`              | **`retry = 0`、`rx_len = 0`**，造帧      |
+| `MB_TX`    | `mb_send` OK               | `MB_WAIT`            | **`rx_len = 0`**，`wait_start = tick` |
+| `MB_TX`    | `mb_send` 失败               | `MB_TX` / `MB_ERROR` | `retry++`，`>= 3` 才报错                 |
+| `MB_WAIT`  | 收到第 7 个字节                  | `MB_DONE`            | —                                    |
+| `MB_WAIT`  | `tick - wait_start >= 200` | `MB_TX` / `MB_ERROR` | `retry++`，`>= 3` 才报错                 |
+| `MB_DONE`  | —                          | `MB_IDLE`            | 打印，`last_send = tick`                |
+| `MB_ERROR` | —                          | `MB_IDLE`            | 打印，`last_send = tick`                |
 
 ## 非阻塞接收的核心改写
 
@@ -361,23 +361,23 @@ case MB_WAIT:
 
 ## 关键对比
 
-| 指标 | M3（阻塞） | M4（非阻塞） |
-|---|---|---|
-| 从机离线时 `hello` 间隔 | **0.66 秒** | **0.501 秒** |
-| 差值 | +160ms/行 | 0 |
-| 重试周期 | 无重试 | **210ms（±10ms）** |
-| 自动恢复 | — | ✅ 不按复位 |
+| 指标               | M3（阻塞）     | M4（非阻塞）          |
+| ---------------- | ---------- | ---------------- |
+| 从机离线时 `hello` 间隔 | **0.66 秒** | **0.501 秒**      |
+| 差值               | +160ms/行   | 0                |
+| 重试周期             | 无重试        | **210ms（±10ms）** |
+| 自动恢复             | —          | ✅ 不按复位           |
 
 **这 159ms 的差值，就是"把等待从主循环里拿掉"换来的。**
 
 ## 卡住记录
 
-| 现象 | 实际原因 | 怎么修 |
-|---|---|---|
-| `mb.retry++` 后不回到 `MB_TX` | 重试计数涨了但状态没变，`MB_WAIT` 每圈都判断超时，**3 次瞬间用完** | 重试必须 `mb.state = MB_TX` 并把 `wait_start` 重置 |
-| `RXNE + 1ms 超时` 会不会收不到 | 不会。**已确认 `RXNE` 置位**才调 `HAL_UART_Receive`，会立刻返回 | — |
-| `mb.retry` 只在 1、2 时打印，没有 `retry 3` | `printf` 放在 `else` 分支里 | 把 `printf` 提到 `if` 判断之前 |
-| **`SLAVE 1 ERROR` 被切成两行** | `printf` 逐字节发（每个字符一次 `HAL_UART_Transmit`）。115200 下一个字符 87µs，22 字符的 `retry 3` 刚打完，`SLAVE 1 ERROR` 立刻接上，串口助手换行没跟上 | **不是 bug**。M10 换 DMA 环形缓冲后自动消失 |
+| 现象                                 | 实际原因                                                                                                            | 怎么修                                        |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `mb.retry++` 后不回到 `MB_TX`          | 重试计数涨了但状态没变，`MB_WAIT` 每圈都判断超时，**3 次瞬间用完**                                                                       | 重试必须 `mb.state = MB_TX` 并把 `wait_start` 重置 |
+| `RXNE + 1ms 超时` 会不会收不到             | 不会。**已确认 `RXNE` 置位**才调 `HAL_UART_Receive`，会立刻返回                                                                 | —                                          |
+| `mb.retry` 只在 1、2 时打印，没有 `retry 3` | `printf` 放在 `else` 分支里                                                                                          | 把 `printf` 提到 `if` 判断之前                    |
+| **`SLAVE 1 ERROR` 被切成两行**          | `printf` 逐字节发（每个字符一次 `HAL_UART_Transmit`）。115200 下一个字符 87µs，22 字符的 `retry 3` 刚打完，`SLAVE 1 ERROR` 立刻接上，串口助手换行没跟上 | **不是 bug**。M10 换 DMA 环形缓冲后自动消失             |
 
 > **`SLAVE 1 ERROR` 被切行这条，是 M10 换 DMA 的直接理由之一。**
 
@@ -385,3 +385,78 @@ case MB_WAIT:
 
 - [ ] `timeout = 1` 在 `HAL_UART_Receive` 里其实不会真的等 1ms（因为 RXNE 已置位），但**建议 M10 后统一换成"回调 + 环形缓冲"**，彻底摆脱逐字节轮询
 - [ ] M10 时如果发现自己还在用轮询方式收数据，说明没用上 `HAL_UARTEx_ReceiveToIdle_DMA`
+
+# M5 记录 · CRC16 实现
+
+## 两个算法版本
+
+### 位运算版（每字节 8 次循环）
+
+
+
+```clike
+uint16_t crc16_modbus(const uint8_t *buf, uint16_t len)
+{
+uint16_t crc = 0xFFFF;
+for(uint16_t i = 0; i < len ; i++)
+{
+crc ^= (uint16_t)buf[i];
+for(uint8_t b = 0; b < 8; b++)
+{
+if(crc & 0x0001)
+crc = (crc >> 1) ^ 0xA001;
+else 
+crc >>= 1;
+}
+}
+return crc;
+}
+
+```
+
+### 查表版（每字节 1 次查表）
+
+```clike
+uint16_t crc16_modbus_table(const uint8_t *buf, uint16_t len)
+{
+    uint16_t crc = 0xFFFF;
+    for (uint16_t i = 0; i < len; i++) {
+uint8_t index = (crc ^ buf[i]) & 0xFF;
+crc = (crc >> 8) ^ crc16_table[index];
+    }
+    return crc;
+}
+```
+
+## 测试用例（两个都过）
+
+**以下为位运算版的测试案例**
+
+```
+21:28:46.874 « hello 206 
+21:28:48.122 « CRC1 = 0A84 (expect 0A84) CRC2 
+21:28:48.126 « = 83F9 (expect 83F9) 
+21:28:48.621 « hello 0 
+21:28:49.121 « hello 1
+```
+
+**以下为查表版的测试案例**
+
+```
+22:11:46.678 « hello 6 
+22:11:47.134 « bit1   = 0A84 table1 = 0A84 bi
+22:11:47.138 « t2   = 83F9 table2 = 83F9 
+22:11:53.511 « bit = 5301 ms, table = 1071 ms 
+22:11:53.513 « hello 0 
+22:11:53.723 « TIMEOUT_WAIT, retry 1 
+22:11:53.932 « TIMEOUT_WAIT, retry 2 
+22:11:54.013 « hello 1 
+```
+
+## 卡住记录
+
+| 现象                                                             | 实际原因                                                                     | 这么修                   |
+|:--------------------------------------------------------------:| ------------------------------------------------------------------------ | --------------------- |
+| 未找到```bit1 = 0A84 table1 = 0A84 bit2   = 83F9 table2 = 83F9``` | *`USER CODE 2` 在 `main()` 里执行一次，只在复位后打印一次。**它不在 `while(1)` 循环里，不会重复打印**` | **不是bug**，直接复位看观察串口即可 |
+
+
