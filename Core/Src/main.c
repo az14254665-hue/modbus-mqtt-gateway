@@ -90,7 +90,19 @@ HAL_StatusTypeDef mb_send(const uint8_t *buf, uint16_t len)
 
 uint16_t crc16_modbus(const uint8_t *buf, uint16_t len)
 {
-	return 0X0A84;
+	uint16_t crc = 0xFFFF;
+	for(uint16_t i = 0; i < len ; i++)
+	{
+		crc ^= (uint16_t)buf[i];
+		for(uint8_t b = 0; b < 8; b++)
+		{
+			if(crc & 0x0001)
+				crc = (crc >> 1) ^ 0xA001;
+			else 
+				crc = crc >> 1;
+		}
+	}
+	return crc;
 }
 
 void build_read_req(uint8_t addr, uint16_t reg, uint16_t cnt, uint8_t *out)
@@ -234,8 +246,8 @@ int main(void)
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
 	mb.slave_addr = 1;
-	mb.reg				= 0;
-	mb.cnt				= 1;
+	mb.reg        = 0;
+	mb.cnt        = 1;
   /* USER CODE END 2 */
 
   /* Infinite loop */
