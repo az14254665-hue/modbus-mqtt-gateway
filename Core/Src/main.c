@@ -175,6 +175,11 @@ void mb_poll(void)
 				if(mb_send(tx_buf, sizeof(tx_buf)) == HAL_OK)
 				{
 					mb.rx_len = 0;
+					
+					for(uint16_t k = 0; k < sizeof(rx_buf); k++)
+					{	
+						rx_buf[k] =0;
+					}
 					mb.wait_start = HAL_GetTick();
 					mb.state = MB_WAIT;
 				}
@@ -197,28 +202,60 @@ void mb_poll(void)
 							rx_buf[mb.rx_len++] = ch;
 					}
 				}
-				if(mb.rx_len >= 7)
+				
+				if(mb.rx_len >= 3)
 				{
-					mb.state = MB_DONE;
-				}
-				else if((HAL_GetTick () - mb.wait_start) >= 200U)
-				{
-					mb.retry ++;
-					printf("TIMEOUT_WAIT, retry %u\r\n", mb.retry);
-					if(mb.retry >= 3)
-					{
-						mb.state = MB_ERROR;
-					}
+					uint16_t expected;
+					if(rx_buf[1] & 0x80)
+						expected = 5;
 					else
+						expected = (uint16_t)(5 + rx_buf[2]);
+					
+					if(mb.rx_len >= expected)
 					{
-						mb.rx_len = 0;
-						mb.state  = MB_TX;
+						uint16_t calc = crc16_modbus_table(rx_buf, mb.rx_len-2);
+						uint16_t recv = ((uint16_t)rx_buf[mb.rx_len-2] | ((uint16_t)rx_buf[mb.rx_len-1] << 8));
+						if(calc == recv)
+							mb.state = MB_DONE;
+						else
+						{
+							mb.state = MB_ERROR;
+							printf("CRC ERR\r\n");
+						}
+						break;
 					}
 				}
+				
+				if((HAL_GetTick () - mb.wait_start) >= 200U)
+					{
+						mb.retry ++;
+						printf("TIMEOUT_WAIT, retry %u\r\n", mb.retry);
+						if(mb.retry >= 3)
+								mb.state = MB_ERROR;
+						else
+							{
+								mb.rx_len = 0;
+								mb.state  = MB_TX;
+							}
+					}
         break;
 
     case MB_DONE:
-				printf("RX: %02X %02X %02X %02X %02X %02X %02X\r\n", rx_buf[0], rx_buf[1], rx_buf[2], rx_buf[3], rx_buf[4], rx_buf[5], rx_buf[6]);
+				if(rx_buf[1] & 0x80)
+				{
+					printf("S%u: EXCEPTION code = %02X\r\n", mb.slave_addr, rx_buf[2]);
+				}
+				else
+				{
+					uint8_t n = rx_buf[2] / 2;
+					printf("S%u:", mb.slave_addr);
+					for(uint8_t k = 0; k < n; k++)
+					{
+						uint16_t v = ((uint16_t)rx_buf[3 + k*2] << 8) | rx_buf[4 + k*2];
+						printf(" r%d = %u", k, (unsigned int)v);
+					}
+					printf("\r\n");
+				}
 				last_send = HAL_GetTick();
 				mb.retry = 0;
 				mb.state = MB_IDLE;
@@ -273,7 +310,7 @@ int main(void)
 	crc16_init_table();
 	mb.slave_addr = 1;
 	mb.reg        = 0;
-	mb.cnt        = 1;
+	mb.cnt        = 4;
 /* USER CODE END 2 */
   /* USER CODE END 2 */
 
