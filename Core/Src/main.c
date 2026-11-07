@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "cmsis_os.h"
 #include "usart.h"
 #include "gpio.h"
 
@@ -36,6 +37,7 @@ typedef enum
     MB_DONE,
     MB_ERROR
 } mb_state_t;
+
 
 /* USER CODE END PTD */
 
@@ -72,10 +74,12 @@ typedef struct
 
 static mb_ctx_t mb;
 static uint16_t crc16_table[256];
+uint8_t rx_byte;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
+void MX_FREERTOS_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -180,6 +184,8 @@ void mb_poll(void)
 					{	
 						rx_buf[k] =0;
 					}
+					HAL_UART_AbortReceive_IT(&huart2); 
+					HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
 					mb.wait_start = HAL_GetTick();
 					mb.state = MB_WAIT;
 				}
@@ -193,16 +199,6 @@ void mb_poll(void)
         break;
 
     case MB_WAIT:
-				if (mb_byte_available())
-				{
-					uint8_t ch;
-					if(HAL_UART_Receive(&huart2, &ch, 1, 1) == HAL_OK)
-					{
-						if(mb.rx_len < sizeof(rx_buf))
-							rx_buf[mb.rx_len++] = ch;
-					}
-				}
-				
 				if(mb.rx_len >= 3)
 				{
 					uint16_t expected;
@@ -273,6 +269,7 @@ void mb_poll(void)
         break;
     }
 }
+
 /* USER CODE END 0 */
 
 /**
@@ -311,8 +308,18 @@ int main(void)
 	mb.slave_addr = 1;
 	mb.reg        = 0;
 	mb.cnt        = 4;
-/* USER CODE END 2 */
+
+	HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
   /* USER CODE END 2 */
+
+  /* Init scheduler */
+  osKernelInitialize();  /* Call init function for freertos objects (in cmsis_os2.c) */
+  MX_FREERTOS_Init();
+
+  /* Start scheduler */
+  osKernelStart();
+
+  /* We should never get here as control is now taken by the scheduler */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
@@ -334,6 +341,7 @@ int main(void)
 			HAL_GPIO_TogglePin(GPIOC, LED_Pin);
 			last_led = HAL_GetTick();
 		}
+
   }
   /* USER CODE END 3 */
 }
@@ -384,7 +392,17 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
-
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+    if (huart->Instance == USART2)
+    {
+        // 只做两件事：存字节、重启接收
+        if (mb.rx_len < sizeof(rx_buf)) {
+            rx_buf[mb.rx_len++] = rx_byte;
+        }
+        HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
+    }
+}
 /* USER CODE END 4 */
 
 /**
