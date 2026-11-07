@@ -653,6 +653,7 @@ uint16_t v = ((uint16_t)rx_buf[3 + k*2] << 8) | rx_buf[4 + k*2];
 - 正常帧：881（100%）
 - CRC 错：0
 - TIMEOUT：1（启动瞬间）
+
 ## 修复前 vs 修复后
 
 | 项       | 修复前                 | 修复后                |
@@ -668,3 +669,41 @@ uint16_t v = ((uint16_t)rx_buf[3 + k*2] << 8) | rx_buf[4 + k*2];
 | 打印出来是 `$1:` 不是 `S1:`              | `printf` 字符串里把 `S` 打成了 `$`                            | 改成 `S`；**养成逐字核对输出的习惯**    |
 | 挂机 42 分钟后 `S1:` 永久消失，且无任何 TIMEOUT | **`else if` 挂在 `if(rx_len>=3)` 上，超时判断被短路**            | 超时改为独立 `if`，收满后 `break`   |
 | 改完超时逻辑后“只有 ERROR”                 | `slave.py` 没在跑 / USB-TTL #2 断了（**代码侧不可能是原因，改的是超时分支**） | 确认 `slave.py` 窗口、COM 口、连线 |
+
+# M7 · 搬进 FreeRTOS
+
+## M7 实测数据
+
+| 版本                    | 正常帧 | CRC ERR | TIMEOUT | 成功率  |
+| --------------------- | --- | ------- | ------- | ---- |
+| osdelay（10）轮询接收       | 62  | 232     | 68      | 17%  |
+| 中断接收+osDelay（10）（5分钟） | 287 | 0       | 0       | 100% |
+| （对比）M6裸机（13分钟左右）      | 881 | 0       | 0       | 100% |
+
+## 为什么丢帧
+
+### 根因：硬件 RX 缓冲只有 1 字节
+
+- 9600 波特率 = 每 1.04ms 到一个字节
+- osDelay(10) = 每 10ms 才检查一次 RXNE
+- 期间到达约 10 个字节，缓冲只能存 1 个 → 丢 9 个
+- 裸机主循环几微秒一圈，所以 M6 时不丢
+
+结论：**接收必须事件驱动（中断或 DMA），不能靠轮询。**
+
+## while(1) 实验
+
+| 实验                               | 现象              | 结论                |
+| -------------------------------- | --------------- | ----------------- |
+| TaskPoll 里 while(1)              | hello 停 + LED 停 | 高优先级占满 CPU，饿死低优先级 |
+| TaskPoll 里 while(1){osDelay(1);} | 恢复正常            | osDelay 让出 CPU    |
+
+总结：**RTOS 里“让出 CPU”是主动动作。**
+
+## 卡住记录
+
+| 现象                     | 实际原因                                        | 怎么修                                                                                              |
+| ---------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| 改中断接收后仍 100% TIMEOUT   | USART2 的 NVIC 没使能                           | CubeMX 勾 NVIC Settings → USART2 global interrupt                                                 |
+| 查 hal_msp.c 三遍找不到 NVIC | 本工程 HAL_UART_MspInit 在 usart.c，不在 hal_msp.c | **通配符查所有 .c：** `Select-String -Path 'Core\Src\*.c' -Pattern 'HAL_NVIC_EnableIRQ\(USART2_IRQn\)'` |
+| 生成代码后 main.c 少了 247 行  | Keep User Code 未勾                           | CubeMX → Code Generator → 勾 `Keep User Code when re-generating`；**生成后先 `git diff --stat`**       |

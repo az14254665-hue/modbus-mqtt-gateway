@@ -25,8 +25,8 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include <stdio.h>
-#include "main.h" 
+#include "stdio.h"
+#include "main.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -148,8 +148,8 @@ void StartTaskHeartbeat(void *argument)
   /* Infinite loop */
   for(;;)
   {
-		printf("hello %lu\r\n", (unsigned long)i++);
-		HAL_GPIO_TogglePin(GPIOC, LED_Pin);
+    printf("hello %lu\r\n", (unsigned long)i++);
+    HAL_GPIO_TogglePin(GPIOC, LED_Pin);
     osDelay(500);
   }
   /* USER CODE END StartTaskHeartbeat */

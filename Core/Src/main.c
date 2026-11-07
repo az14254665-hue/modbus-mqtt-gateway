@@ -57,8 +57,6 @@ typedef enum
 uint32_t i = 0;
 static uint8_t tx_buf[8];
 static uint32_t last_send 	= 0;
-static uint32_t last_print	= 0;
-static uint32_t last_led		= 0;
 static uint8_t 	rx_buf[32];
 
 typedef struct
@@ -328,19 +326,6 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-		if((HAL_GetTick() - last_print) >= 500U)
-		{
-			printf("hello %lu\r\n", (unsigned long)i++);
-			last_print = HAL_GetTick();
-		}
-		
-		mb_poll();
-		
-		if((HAL_GetTick() - last_led) >= 500U)
-		{
-			HAL_GPIO_TogglePin(GPIOC, LED_Pin);
-			last_led = HAL_GetTick();
-		}
 
   }
   /* USER CODE END 3 */
