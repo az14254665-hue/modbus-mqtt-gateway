@@ -56,8 +56,9 @@ typedef enum
 /* USER CODE BEGIN PV */
 uint32_t i = 0;
 static uint8_t tx_buf[8];
-static uint32_t last_send 	= 0;
 static uint8_t 	rx_buf[32];
+uint8_t rx_byte;
+static uint32_t last_send 	= 0;
 
 typedef struct
 {
@@ -70,9 +71,9 @@ typedef struct
 	uint8_t 		rx_len;
 }mb_ctx_t;
 
-static mb_ctx_t mb;
+static mb_ctx_t mb[4];
+static uint8_t cur_slave = 0;
 static uint16_t crc16_table[256];
-uint8_t rx_byte;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -162,21 +163,21 @@ uint8_t mb_byte_available(void)
 
 void mb_poll(void)
 {
-    switch (mb.state)
+    switch (mb[cur_slave].state)
     {
     case MB_IDLE:
 				if((HAL_GetTick() - last_send) >= 1000U)
 				{
-					mb.retry 	= 0;
-					mb.rx_len	= 0;
-					build_read_req(mb.slave_addr, mb.reg, mb.cnt, tx_buf);
-					mb.state = MB_TX;
+					mb[cur_slave].retry 	= 0;
+					mb[cur_slave].rx_len	= 0;
+					build_read_req(mb[cur_slave].slave_addr, mb[cur_slave].reg, mb[cur_slave].cnt, tx_buf);
+					mb[cur_slave].state = MB_TX;
 				}
 				break;
     case MB_TX:
 				if(mb_send(tx_buf, sizeof(tx_buf)) == HAL_OK)
 				{
-					mb.rx_len = 0;
+					mb[cur_slave].rx_len = 0;
 					
 					for(uint16_t k = 0; k < sizeof(rx_buf); k++)
 					{	
@@ -184,20 +185,20 @@ void mb_poll(void)
 					}
 					HAL_UART_AbortReceive_IT(&huart2); 
 					HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
-					mb.wait_start = HAL_GetTick();
-					mb.state = MB_WAIT;
+					mb[cur_slave].wait_start = HAL_GetTick();
+					mb[cur_slave].state = MB_WAIT;
 				}
 				else
 				{
-					mb.retry ++;
-					printf("TIMEOUT_TX, retry %u\r\n", mb.retry);
-					if(mb.retry >= 3)
-						mb.state = MB_ERROR;
+					mb[cur_slave].retry ++;
+					printf("TIMEOUT_TX, retry %u\r\n", mb[cur_slave].retry);
+					if(mb[cur_slave].retry >= 3)
+						mb[cur_slave].state = MB_ERROR;
 				}
         break;
 
     case MB_WAIT:
-				if(mb.rx_len >= 3)
+				if(mb[cur_slave].rx_len >= 3)
 				{
 					uint16_t expected;
 					if(rx_buf[1] & 0x80)
@@ -205,31 +206,31 @@ void mb_poll(void)
 					else
 						expected = (uint16_t)(5 + rx_buf[2]);
 					
-					if(mb.rx_len >= expected)
+					if(mb[cur_slave].rx_len >= expected)
 					{
-						uint16_t calc = crc16_modbus_table(rx_buf, mb.rx_len-2);
-						uint16_t recv = ((uint16_t)rx_buf[mb.rx_len-2] | ((uint16_t)rx_buf[mb.rx_len-1] << 8));
+						uint16_t calc = crc16_modbus_table(rx_buf, mb[cur_slave].rx_len-2);
+						uint16_t recv = ((uint16_t)rx_buf[mb[cur_slave].rx_len-2] | ((uint16_t)rx_buf[mb[cur_slave].rx_len-1] << 8));
 						if(calc == recv)
-							mb.state = MB_DONE;
+							mb[cur_slave].state = MB_DONE;
 						else
 						{
-							mb.state = MB_ERROR;
+							mb[cur_slave].state = MB_ERROR;
 							printf("CRC ERR\r\n");
 						}
 						break;
 					}
 				}
 				
-				if((HAL_GetTick () - mb.wait_start) >= 200U)
+				if((HAL_GetTick () - mb[cur_slave].wait_start) >= 200U)
 					{
-						mb.retry ++;
-						printf("TIMEOUT_WAIT, retry %u\r\n", mb.retry);
-						if(mb.retry >= 3)
-								mb.state = MB_ERROR;
+						mb[cur_slave].retry ++;
+						printf("TIMEOUT_WAIT, retry %u\r\n", mb[cur_slave].retry);
+						if(mb[cur_slave].retry >= 3)
+								mb[cur_slave].state = MB_ERROR;
 						else
 							{
-								mb.rx_len = 0;
-								mb.state  = MB_TX;
+								mb[cur_slave].rx_len = 0;
+								mb[cur_slave].state  = MB_TX;
 							}
 					}
         break;
@@ -237,12 +238,12 @@ void mb_poll(void)
     case MB_DONE:
 				if(rx_buf[1] & 0x80)
 				{
-					printf("S%u: EXCEPTION code = %02X\r\n", mb.slave_addr, rx_buf[2]);
+					printf("S%u: EXCEPTION code = %02X\r\n", mb[cur_slave].slave_addr, rx_buf[2]);
 				}
 				else
 				{
 					uint8_t n = rx_buf[2] / 2;
-					printf("S%u:", mb.slave_addr);
+					printf("S%u:", mb[cur_slave].slave_addr);
 					for(uint8_t k = 0; k < n; k++)
 					{
 						uint16_t v = ((uint16_t)rx_buf[3 + k*2] << 8) | rx_buf[4 + k*2];
@@ -251,19 +252,20 @@ void mb_poll(void)
 					printf("\r\n");
 				}
 				last_send = HAL_GetTick();
-				mb.retry = 0;
-				mb.state = MB_IDLE;
+				cur_slave ++;
+				if(cur_slave >= 4) cur_slave = 0;
+				mb[cur_slave].state = MB_IDLE;
         break;
 
     case MB_ERROR:
-			printf("SLAVE %u ERROR\r\n", mb.slave_addr);
+			printf("SLAVE %u ERROR\r\n", mb[cur_slave].slave_addr);
 				last_send = HAL_GetTick();
-				mb.retry = 0;
-				mb.state = MB_IDLE;
+				if(cur_slave >= 4) cur_slave = 0;
+				mb[cur_slave].state = MB_IDLE;
         break;
 
     default:
-        mb.state = MB_IDLE;
+        mb[cur_slave].state = MB_IDLE;
         break;
     }
 }
@@ -303,10 +305,15 @@ int main(void)
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
 	crc16_init_table();
-	mb.slave_addr = 1;
-	mb.reg        = 0;
-	mb.cnt        = 4;
 
+for (uint8_t k = 0; k < 4; k++) {
+    mb[k].slave_addr = k + 1;    // 从机 1~4
+    mb[k].reg        = 0;
+    mb[k].cnt        = 4;
+    mb[k].retry      = 0;
+    mb[k].rx_len     = 0;
+    mb[k].state      = MB_IDLE;
+}
 	HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
   /* USER CODE END 2 */
 
@@ -382,8 +389,8 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     if (huart->Instance == USART2)
     {
         // 只做两件事：存字节、重启接收
-        if (mb.rx_len < sizeof(rx_buf)) {
-            rx_buf[mb.rx_len++] = rx_byte;
+        if (mb[cur_slave].rx_len < sizeof(rx_buf)) {
+            rx_buf[mb[cur_slave].rx_len++] = rx_byte;
         }
         HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
     }

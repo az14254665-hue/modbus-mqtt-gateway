@@ -707,3 +707,37 @@ uint16_t v = ((uint16_t)rx_buf[3 + k*2] << 8) | rx_buf[4 + k*2];
 | 改中断接收后仍 100% TIMEOUT   | USART2 的 NVIC 没使能                           | CubeMX 勾 NVIC Settings → USART2 global interrupt                                                 |
 | 查 hal_msp.c 三遍找不到 NVIC | 本工程 HAL_UART_MspInit 在 usart.c，不在 hal_msp.c | **通配符查所有 .c：** `Select-String -Path 'Core\Src\*.c' -Pattern 'HAL_NVIC_EnableIRQ\(USART2_IRQn\)'` |
 | 生成代码后 main.c 少了 247 行  | Keep User Code 未勾                           | CubeMX → Code Generator → 勾 `Keep User Code when re-generating`；**生成后先 `git diff --stat`**       |
+
+# M8 记录 · 4 从机轮询
+
+## 数据结构改动
+
+- `mb_ctx_t mb` → `mb_ctx_t mb[4]`
+- `static uint8_t cur_slave = 0`（下标 0~3，地址 = 下标 + 1）
+- 每个从机的 `retry`/`rx_len`/`wait_start` 独立
+
+## 轮询节奏（串行）
+
+t=0 S1 发出 → 完成
+t=1s S2 发出 → 完成
+t=2s S3 发出 → 完成
+t=3s S4 发出 → 完成
+t=4s 回到 S1
+**一轮耗时实测 4.3 秒**（33.441 → 37.748）
+
+## 为什么是串行轮询，不是并行
+
+Modbus RTU 是**半双工总线**，同一时刻只能有一个从机通信。
+所以只能"一个读完再读下一个"，不能 4 个同时发。
+
+## 异常隔离实验
+
+**删掉 slave.py 里 3 号从机：**
+
+S3: EXCEPTION code = 04 ← 只有 3 号 S4: r0 = 11111 ... ← 其他正常 S1: r0 = 11 ...
+
+`04` = SLAVE DEVICE FAILURE
+**这验证了：**
+
+1. 异常帧识别生效（M6 写的 `rx_buf[1] & 0x80`）
+2. 每个从机的状态独立（M4 的 `mb_ctx_t` 决定）

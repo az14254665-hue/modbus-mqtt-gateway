@@ -7,12 +7,6 @@ slave.py —— PC 上模拟 Modbus RTU 从机（本项目专用）
     python slave.py COM6
 
 适配: pymodbus 3.16.1 / Python 3.13
-
-寄存器初值:
-    hr[0] = 11, hr[1] = 22, hr[2] = 33, hr[3] = 44, ...
-
-M3 验收预期:
-    STM32 读 hr[0] → 02 00 0B，即十进制 11
 """
 
 import sys
@@ -27,41 +21,61 @@ from pymodbus.datastore import (
 from pymodbus.framer import FramerType
 
 
-def build_context(slave_id: int = 1) -> ModbusServerContext:
+def build_context():
+    """构造 4 个从机上下文。
+
+    返回 (context, values_map)：
+      - context    交给 pymodbus，负责真正应答
+      - values_map 我们自己留一份，用于启动时打印，便于肉眼核对
+
+    values_map 里每个从机的数据刻意做得一眼能分辨：
+      从机1 -> 11 22 33 44
+      从机2 -> 111 222 333 444
+      从机3 -> 1111 2222 3333 4444
+      从机4 -> 11111 22222 33333 44444
     """
-    构造一个从机上下文。
+    values_map = {
+        1: [11,    22,    33,    44],
+        2: [111,   222,   333,   444],
+        3: [1111,  2222,  3333,  4444],
+        4: [11111, 22222, 33333, 44444],
+    }
 
-    ModbusSequentialDataBlock(address, values):
-        pymodbus 3.16 的 address 是 1 起始（内部 address-1）。
-        所以传 1 表示「从寄存器 0 开始」，正好对上 Modbus 请求里的 00 00。
-        Modbus 功能码 03 读的是「保持寄存器 hr」。
-    """
-    block = ModbusSequentialDataBlock(1, [11, 22, 33, 44, 55, 66, 77, 88])
+    devices = {}
+    for addr, values in values_map.items():
+        # pymodbus 3.16 的 ModbusSequentialDataBlock 是 1 起始：
+        # 传 1 表示「从寄存器 0 开始」，正好对上 Modbus 请求里的 00 00
+        block = ModbusSequentialDataBlock(1, values)
+        devices[addr] = ModbusDeviceContext(hr=block, ir=block, co=block, di=block)
 
-    # 同一个 block 挂到四种寄存器上，M6 读多寄存器时值都能看到
-    device = ModbusDeviceContext(hr=block, ir=block, co=block, di=block)
-
-    # single=True: 任意从机地址都应答（M8 会改成 4 个独立的从机）
-    return ModbusServerContext(devices=device, single=True)
+    # single=False：按请求里的从机地址去 devices 字典里找对应的从机
+    return ModbusServerContext(devices=devices, single=False), values_map
 
 
 async def main(port: str) -> None:
-    context = build_context(slave_id=1)
+    context, values_map = build_context()
 
-    print(f"[slave] listening on {port} @ 9600 8N1, slave id 1")
-    print("[slave] hr[0]=11  hr[1]=22  hr[2]=33  hr[3]=44")
+    print(f"[slave] listening on {port} @ 9600 8N1 (slave id 1..4)")
+    for addr, v in values_map.items():
+        print(f"[slave] slave {addr}: "
+              f"hr[0]={v[0]} hr[1]={v[1]} hr[2]={v[2]} hr[3]={v[3]}")
     print("[slave] Ctrl+C to stop")
 
-    await StartAsyncSerialServer(
-        context,
-        port=port,
-        framer=FramerType.RTU,
-        baudrate=9600,
-        bytesize=8,
-        parity="N",
-        stopbits=1,
-        timeout=1,
-    )
+    try:
+        # 启动串口服务器，此处会阻塞主协程
+        await StartAsyncSerialServer(
+            context,
+            port=port,
+            framer=FramerType.RTU,
+            baudrate=9600,
+            bytesize=8,
+            parity="N",
+            stopbits=1,
+            timeout=1,
+        )
+    except Exception as e:
+        print(f"\n[ERROR] 串口启动或运行失败: {e}")
+        raise
 
 
 if __name__ == "__main__":
