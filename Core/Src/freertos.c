@@ -32,6 +32,7 @@
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
 extern uint32_t i;
+extern uint32_t drop_count;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -62,6 +63,18 @@ const osThreadAttr_t TaskHeartbeat_attributes = {
   .stack_size = 128 * 4,
   .priority = (osPriority_t) osPriorityBelowNormal1,
 };
+/* Definitions for TaskProcess */
+osThreadId_t TaskProcessHandle;
+const osThreadAttr_t TaskProcess_attributes = {
+  .name = "TaskProcess",
+  .stack_size = 512 * 4,
+  .priority = (osPriority_t) osPriorityAboveNormal3,
+};
+/* Definitions for frameQueue */
+osMessageQueueId_t frameQueueHandle;
+const osMessageQueueAttr_t frameQueue_attributes = {
+  .name = "frameQueue"
+};
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
@@ -70,6 +83,7 @@ const osThreadAttr_t TaskHeartbeat_attributes = {
 
 void StartTaskPoll(void *argument);
 void StartTaskHeartbeat(void *argument);
+void StartTaskProcess(void *argument);
 
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 
@@ -95,6 +109,10 @@ void MX_FREERTOS_Init(void) {
   /* start timers, add new ones, ... */
   /* USER CODE END RTOS_TIMERS */
 
+  /* Create the queue(s) */
+  /* creation of frameQueue */
+  frameQueueHandle = osMessageQueueNew (16, sizeof(ModbusFrame_t), &frameQueue_attributes);
+
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
   /* USER CODE END RTOS_QUEUES */
@@ -105,6 +123,9 @@ void MX_FREERTOS_Init(void) {
 
   /* creation of TaskHeartbeat */
   TaskHeartbeatHandle = osThreadNew(StartTaskHeartbeat, NULL, &TaskHeartbeat_attributes);
+
+  /* creation of TaskProcess */
+  TaskProcessHandle = osThreadNew(StartTaskProcess, NULL, &TaskProcess_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -148,11 +169,49 @@ void StartTaskHeartbeat(void *argument)
   /* Infinite loop */
   for(;;)
   {
-    printf("hello %lu\r\n", (unsigned long)i++);
+		printf("hello %lu drop=%lu\r\n", (unsigned long)i++, (unsigned long)drop_count);
     HAL_GPIO_TogglePin(GPIOC, LED_Pin);
     osDelay(500);
   }
   /* USER CODE END StartTaskHeartbeat */
+}
+
+/* USER CODE BEGIN Header_StartTaskProcess */
+/**
+* @brief Function implementing the TaskProcess thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartTaskProcess */
+void StartTaskProcess(void *argument)
+{
+  /* USER CODE BEGIN StartTaskProcess */
+  ModbusFrame_t f;
+	uint32_t frame_cnt = 0;
+  /* Infinite loop */
+  for(;;)
+  {
+		if(osMessageQueueGet(frameQueueHandle, &f, NULL, osWaitForever) == osOK)
+		{
+			frame_cnt++;
+			
+			if(f.is_exception)
+			{
+				printf("S%u: EXCEPTION %02X\r\n", f.slave_addr, f.except_code);
+			}
+			else
+			{
+				printf("S%u:", f.slave_addr);
+				for(uint8_t k = 0; k < f.reg_count; k++)
+				{
+					printf(" r%d=%u", k, f.regs[k]);
+				}
+				printf("  [%lu]\r\n", (unsigned long)f.timestamp);
+			}
+		}
+		osDelay(100);
+  }
+  /* USER CODE END StartTaskProcess */
 }
 
 /* Private application code --------------------------------------------------*/

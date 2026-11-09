@@ -36,7 +36,14 @@ extern "C" {
 
 /* Exported types ------------------------------------------------------------*/
 /* USER CODE BEGIN ET */
-
+typedef struct {
+    uint8_t  slave_addr;
+    uint8_t  reg_count;
+    uint8_t  is_exception;  
+    uint8_t  except_code;
+    uint16_t regs[4];     
+    uint32_t timestamp; 
+} ModbusFrame_t;
 /* USER CODE END ET */
 
 /* Exported constants --------------------------------------------------------*/

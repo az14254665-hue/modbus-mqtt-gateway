@@ -25,6 +25,8 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "stdio.h"
+#include "FreeRTOS.h"
+#include "queue.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -37,7 +39,6 @@ typedef enum
     MB_DONE,
     MB_ERROR
 } mb_state_t;
-
 
 /* USER CODE END PTD */
 
@@ -54,11 +55,14 @@ typedef enum
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
+extern osMessageQueueId_t frameQueueHandle;
+
 uint32_t i = 0;
 static uint8_t tx_buf[8];
 static uint8_t 	rx_buf[32];
 uint8_t rx_byte;
 static uint32_t last_send 	= 0;
+uint32_t drop_count = 0;
 
 typedef struct
 {
@@ -236,27 +240,39 @@ void mb_poll(void)
         break;
 
     case MB_DONE:
-				if(rx_buf[1] & 0x80)
+			{
+				ModbusFrame_t f;
+				f.slave_addr		= mb[cur_slave].slave_addr;
+				f.timestamp			= HAL_GetTick();
+				f.is_exception	= (rx_buf[1] & 0x80) ? 1: 0;
+				
+				if(f.is_exception)
 				{
-					printf("S%u: EXCEPTION code = %02X\r\n", mb[cur_slave].slave_addr, rx_buf[2]);
+					f.except_code	= rx_buf[2];
+					f.reg_count 	= 0;
 				}
 				else
 				{
-					uint8_t n = rx_buf[2] / 2;
-					printf("S%u:", mb[cur_slave].slave_addr);
-					for(uint8_t k = 0; k < n; k++)
+					f.except_code		= 0;
+					f.reg_count 		= rx_buf[2]/2;
+					for(uint8_t k = 0; k < f.reg_count && k < 4; k++)
 					{
-						uint16_t v = ((uint16_t)rx_buf[3 + k*2] << 8) | rx_buf[4 + k*2];
-						printf(" r%d = %u", k, (unsigned int)v);
+						f.regs[k] = ((uint16_t)rx_buf[3+k*2] << 8) | rx_buf[4+k*2];
 					}
-					printf("\r\n");
 				}
+				
+				if(osMessageQueuePut(frameQueueHandle, &f, 0, 0) != pdTRUE)
+				{
+					drop_count++;
+				}
+				
 				last_send = HAL_GetTick();
 				cur_slave ++;
 				if(cur_slave >= 4) cur_slave = 0;
 				mb[cur_slave].state = MB_IDLE;
         break;
-
+			}
+			
     case MB_ERROR:
 			printf("SLAVE %u ERROR\r\n", mb[cur_slave].slave_addr);
 				last_send = HAL_GetTick();
