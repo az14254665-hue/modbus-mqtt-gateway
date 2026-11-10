@@ -754,3 +754,46 @@ FreeRTOS 的 `osMessageQueuePut` / `osMessageQueueGet` 内部在修改指针时�
 - **队列 API 外部不需要再加互斥锁**
 - 但如果是**共享一个普通全局变量**（比如 `float temperature`），就必须加锁，因为 `float` 的写可能被中途打断
   **这就是“用队列传值，根本不需要锁”的真正含义。**
+
+# M10 记录 · DMA + IDLE
+
+## 三种接收方式的对比
+
+| 方式                                    | 每帧中断次数 | CPU负担（9600bps） | 备注            |
+| ------------------------------------- | ------ | -------------- | ------------- |
+| 主循环轮询 RXNE（M6）                        | 0（轮询）  | 高（但主循环快）       | RTOS下丢帧81%    |
+| HAL_UART_Receive_IT 逐字节（M7）           | 13     | 约960次/秒        | 基本不丢          |
+| **HAL_UARTEx_ReceiveToIdle_DMA（M10）** | **1**  | **约 1 次/秒**    | **不丢，CPU 最低** |
+
+## 关键配置
+
+- CubeMX: USART2 → DMA Settings → Add USART2_RX, Mode = **Normal**（不是 Circular）
+- USART2 global interrupt ✅
+- DMA1 stream5 global interrupt ✅
+
+## 数据流
+
+USART2 DR → DMA → dma_buf[] → IDLE 中断 → 回调拷到 rx_buf → 解析
+
+## IDLE 判帧的隐患（M10 → M11 的桥梁）
+
+**IDLE 的判定门槛是"1 个字符时间无数据"。**
+9600 波特率下 1 字符 = 1.04ms。如果从机连续发两帧、中间间隔 < 1.04ms：
+
+- IDLE 不触发
+- DMA 把两帧拼成一整块（26 字节）
+- `Size = 26`，`rx_buf` 里是"帧A + 帧B"
+- 按 `expected = 5 + rx_buf[2]` 算 13，CRC 校验前 13 字节能过（帧A），**帧 B 被丢弃**
+- 更糟的情况：两帧在 `dma_buf` 中间拼接，CRC 必然错
+  **我的场景（一问一答）不会发生**：从机发完，下次请求要 1 秒后才发出。
+  **但这是"依赖场景"而非"协议保证"。** M11 用 t3.5（3.5 字符静默）代替 IDLE，才是符合 Modbus 规范的做法
+
+
+
+## 卡住现象
+
+| 现象       | 原因                                     | 修改                   |
+| -------- | -------------------------------------- | -------------------- |
+| drop一直增长 | `osMessageQueuePut`判断错误，使得drop_count上涨 | 将pdTRUE（1）修改为osOK（0） |
+
+

@@ -209,7 +209,6 @@ void StartTaskProcess(void *argument)
 				printf("  [%lu]\r\n", (unsigned long)f.timestamp);
 			}
 		}
-		osDelay(100);
   }
   /* USER CODE END StartTaskProcess */
 }

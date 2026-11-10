@@ -19,6 +19,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "cmsis_os.h"
+#include "dma.h"
 #include "usart.h"
 #include "gpio.h"
 
@@ -27,6 +28,7 @@
 #include "stdio.h"
 #include "FreeRTOS.h"
 #include "queue.h"
+#include "string.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -60,7 +62,7 @@ extern osMessageQueueId_t frameQueueHandle;
 uint32_t i = 0;
 static uint8_t tx_buf[8];
 static uint8_t 	rx_buf[32];
-uint8_t rx_byte;
+static uint8_t  dma_buf[32];
 static uint32_t last_send 	= 0;
 uint32_t drop_count = 0;
 
@@ -187,8 +189,9 @@ void mb_poll(void)
 					{	
 						rx_buf[k] =0;
 					}
-					HAL_UART_AbortReceive_IT(&huart2); 
-					HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
+					HAL_UART_AbortReceive(&huart2);
+					mb_send(tx_buf, sizeof(tx_buf)); 
+					HAL_UARTEx_ReceiveToIdle_DMA(&huart2, dma_buf, sizeof(dma_buf));
 					mb[cur_slave].wait_start = HAL_GetTick();
 					mb[cur_slave].state = MB_WAIT;
 				}
@@ -213,13 +216,13 @@ void mb_poll(void)
 					if(mb[cur_slave].rx_len >= expected)
 					{
 						uint16_t calc = crc16_modbus_table(rx_buf, mb[cur_slave].rx_len-2);
-						uint16_t recv = ((uint16_t)rx_buf[mb[cur_slave].rx_len-2] | ((uint16_t)rx_buf[mb[cur_slave].rx_len-1] << 8));
+						uint16_t recv = ((uint16_t)rx_buf[mb[cur_slave].rx_len-2]) | ((uint16_t)rx_buf[mb[cur_slave].rx_len-1] << 8);
 						if(calc == recv)
 							mb[cur_slave].state = MB_DONE;
 						else
 						{
-							mb[cur_slave].state = MB_ERROR;
 							printf("CRC ERR\r\n");
+							mb[cur_slave].state = MB_ERROR;
 						}
 						break;
 					}
@@ -261,7 +264,7 @@ void mb_poll(void)
 					}
 				}
 				
-				if(osMessageQueuePut(frameQueueHandle, &f, 0, 0) != pdTRUE)
+				if(osMessageQueuePut(frameQueueHandle, &f, 0, 0) != osOK)
 				{
 					drop_count++;
 				}
@@ -317,6 +320,7 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_USART6_UART_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
@@ -330,7 +334,7 @@ for (uint8_t k = 0; k < 4; k++) {
     mb[k].rx_len     = 0;
     mb[k].state      = MB_IDLE;
 }
-	HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
+	HAL_UARTEx_ReceiveToIdle_DMA(&huart2, dma_buf, sizeof(dma_buf));
   /* USER CODE END 2 */
 
   /* Init scheduler */
@@ -400,15 +404,18 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
     if (huart->Instance == USART2)
     {
-        // 只做两件事：存字节、重启接收
-        if (mb[cur_slave].rx_len < sizeof(rx_buf)) {
-            rx_buf[mb[cur_slave].rx_len++] = rx_byte;
+        // 1. 拷贝这一帧
+        if (Size <= sizeof(rx_buf)) {
+            memcpy(rx_buf, dma_buf, Size);
+            mb[cur_slave].rx_len = Size;
         }
-        HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
+
+        // 2. 必须重启接收
+        HAL_UARTEx_ReceiveToIdle_DMA(&huart2, dma_buf, sizeof(dma_buf));
     }
 }
 /* USER CODE END 4 */
