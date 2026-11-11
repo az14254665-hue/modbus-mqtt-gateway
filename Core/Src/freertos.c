@@ -170,7 +170,7 @@ void StartTaskHeartbeat(void *argument)
   /* Infinite loop */
   for(;;)
   {
-    printf("hello %lu  tim=%lu\r\n,drop=%lu\r\n", (unsigned long)i++, (unsigned long)drop_count, (unsigned long)tim_tick_cnt);
+    printf("hello %lu  tim=%lu ,drop=%lu\r\n", (unsigned long)i++, (unsigned long)tim_tick_cnt, (unsigned long)drop_count);
 		HAL_GPIO_TogglePin(GPIOC, LED_Pin);
     osDelay(500);
   }

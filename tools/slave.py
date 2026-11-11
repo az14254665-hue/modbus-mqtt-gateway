@@ -67,7 +67,7 @@ async def main(port: str) -> None:
             context,
             port=port,
             framer=FramerType.RTU,
-            baudrate=115200,
+            baudrate=9600,
             bytesize=8,
             parity="N",
             stopbits=1,
