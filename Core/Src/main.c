@@ -20,6 +20,7 @@
 #include "main.h"
 #include "cmsis_os.h"
 #include "dma.h"
+#include "tim.h"
 #include "usart.h"
 #include "gpio.h"
 
@@ -65,6 +66,10 @@ static uint8_t 	rx_buf[32];
 static uint8_t  dma_buf[32];
 static uint32_t last_send 	= 0;
 uint32_t drop_count = 0;
+
+uint8_t  rx_byte;                 // ← 重新启用（逐字节中断用）
+volatile uint32_t frame_gap_ms = 0;   // ← 距最后一个字节的毫秒数
+uint32_t tim_tick_cnt = 0;     // ← 调试用：验证 TIM2 是 1ms
 
 typedef struct
 {
@@ -189,9 +194,10 @@ void mb_poll(void)
 					{	
 						rx_buf[k] =0;
 					}
-					HAL_UART_AbortReceive(&huart2);
+					HAL_UART_AbortReceive_IT(&huart2);
+					frame_gap_ms = 0;
+					HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
 					mb_send(tx_buf, sizeof(tx_buf)); 
-					HAL_UARTEx_ReceiveToIdle_DMA(&huart2, dma_buf, sizeof(dma_buf));
 					mb[cur_slave].wait_start = HAL_GetTick();
 					mb[cur_slave].state = MB_WAIT;
 				}
@@ -205,27 +211,37 @@ void mb_poll(void)
         break;
 
     case MB_WAIT:
-				if(mb[cur_slave].rx_len >= 3)
-				{
-					uint16_t expected;
-					if(rx_buf[1] & 0x80)
-						expected = 5;
-					else
-						expected = (uint16_t)(5 + rx_buf[2]);
-					
-					if(mb[cur_slave].rx_len >= expected)
+			if(mb[cur_slave].rx_len > 0 && frame_gap_ms >= 4U)
+			{
+				uint8_t len = mb[cur_slave].rx_len;
+				
+					if(len >= 3)
 					{
-						uint16_t calc = crc16_modbus_table(rx_buf, mb[cur_slave].rx_len-2);
-						uint16_t recv = ((uint16_t)rx_buf[mb[cur_slave].rx_len-2]) | ((uint16_t)rx_buf[mb[cur_slave].rx_len-1] << 8);
-						if(calc == recv)
-							mb[cur_slave].state = MB_DONE;
+						uint16_t expected;
+						if(rx_buf[1] & 0x80)
+							expected = 5;
+						else
+							expected = (uint16_t)(5 + rx_buf[2]);
+						
+						if(len >= expected)
+						{
+							uint16_t calc = crc16_modbus_table(rx_buf, len-2);
+							uint16_t recv = ((uint16_t)rx_buf[len-2]) | ((uint16_t)rx_buf[len-1] << 8);
+							if(calc == recv)
+								mb[cur_slave].state = MB_DONE;
+							else
+							{
+								printf("CRC ERR\r\n");
+								mb[cur_slave].state = MB_ERROR;
+							}
+						}
 						else
 						{
-							printf("CRC ERR\r\n");
+							printf("SHORT FRAME len=%u\r\n", len);
 							mb[cur_slave].state = MB_ERROR;
 						}
-						break;
 					}
+					break;
 				}
 				
 				if((HAL_GetTick () - mb[cur_slave].wait_start) >= 200U)
@@ -323,6 +339,7 @@ int main(void)
   MX_DMA_Init();
   MX_USART6_UART_Init();
   MX_USART2_UART_Init();
+  MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
 	crc16_init_table();
 
@@ -334,7 +351,8 @@ for (uint8_t k = 0; k < 4; k++) {
     mb[k].rx_len     = 0;
     mb[k].state      = MB_IDLE;
 }
-	HAL_UARTEx_ReceiveToIdle_DMA(&huart2, dma_buf, sizeof(dma_buf));
+	HAL_TIM_Base_Start_IT(&htim2);                  
+	HAL_UART_Receive_IT(&huart2, &rx_byte, 1);   
   /* USER CODE END 2 */
 
   /* Init scheduler */
@@ -404,18 +422,27 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
-void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
     if (huart->Instance == USART2)
     {
-        // 1. 拷贝这一帧
-        if (Size <= sizeof(rx_buf)) {
-            memcpy(rx_buf, dma_buf, Size);
-            mb[cur_slave].rx_len = Size;
-        }
-
-        // 2. 必须重启接收
-        HAL_UARTEx_ReceiveToIdle_DMA(&huart2, dma_buf, sizeof(dma_buf));
+        //   1. 存字节
+			if(mb[cur_slave].rx_len < sizeof(rx_buf))
+			{
+				rx_buf[mb[cur_slave].rx_len++] = rx_byte;
+			}
+        //   2. 清零 frame_gap_ms（最后一个字节时间）
+			frame_gap_ms = 0;
+        //   3. 重启 HAL_UART_Receive_IT
+			HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
+    }
+}
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+    if (htim->Instance == TIM2)
+    {
+				tim_tick_cnt++;
+        if (frame_gap_ms < 100) frame_gap_ms++;     // 防止溢出
     }
 }
 /* USER CODE END 4 */

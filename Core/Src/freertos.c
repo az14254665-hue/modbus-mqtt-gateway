@@ -33,6 +33,7 @@
 /* USER CODE BEGIN PTD */
 extern uint32_t i;
 extern uint32_t drop_count;
+extern uint32_t	tim_tick_cnt;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -169,8 +170,8 @@ void StartTaskHeartbeat(void *argument)
   /* Infinite loop */
   for(;;)
   {
-		printf("hello %lu drop=%lu\r\n", (unsigned long)i++, (unsigned long)drop_count);
-    HAL_GPIO_TogglePin(GPIOC, LED_Pin);
+    printf("hello %lu  tim=%lu\r\n,drop=%lu\r\n", (unsigned long)i++, (unsigned long)drop_count, (unsigned long)tim_tick_cnt);
+		HAL_GPIO_TogglePin(GPIOC, LED_Pin);
     osDelay(500);
   }
   /* USER CODE END StartTaskHeartbeat */
