@@ -859,3 +859,81 @@ USART2 DR → DMA → dma_buf[] → IDLE 中断 → 回调拷到 rx_buf → 解�
 1. 实测无拆帧
 2. 省一个定时器
 3. 一问一答场景下 IDLE 足够
+
+# M12 记录 · 实测数据
+
+## 测量方法
+
+### ① 栈水位
+
+`uxTaskGetStackHighWaterMark((TaskHandle_t)句柄)`，每 5 秒打印一次。
+**注意**：它测的是"调用那一刻的剩余量"，不是"历史峰值"。要多次采样取最小值。
+
+### ② 端到端延迟
+
+- 起点：`MB_TX` 里 `wait_start = HAL_GetTick()`（发请求时刻）
+- 终点：`TaskProcess` 里 `osMessageQueueGet` 返回后 `HAL_GetTick()`
+- 统计 min / avg / max，每 20 条打印一次
+
+### ③ CPU 占用
+
+- `configGENERATE_RUN_TIME_STATS = 1` + `configUSE_TRACE_FACILITY = 1`
+- 时基：TIM5，PSC=49（1MHz），ARR=0xFFFFFFFF（32 位不溢出）
+- 在 `freertos.c` 的 `USER CODE BEGIN 1` 里实现两个 `__weak` 函数（CubeMX 已生成空壳）
+- `vTaskGetRunTimeStats()` 每 30 秒输出
+
+## 测量结果（9600 波特率，4 从机，运行 2 分钟）
+
+| 指标                | 数值                              | 备注                           |
+| ----------------- | ------------------------------- | ---------------------------- |
+| **Poll 栈水位**      | **461 字 / 512**                 | 剩 90%                        |
+| **Process 栈水位**   | **444 字 / 512**                 | 剩 87%                        |
+| **Heartbeat 栈水位** | **57 字 / 128**                  | ⚠️ 剩 45%，余量最小但 > 50 字门槛      |
+| **CPU 占用**        | **1.63%**                       | IDLE 98.37%                  |
+| ↳ TaskPoll        | 0.85%                           | Abs Time 2009022 µs          |
+| ↳ TaskProcess     | 0.45%                           | Abs Time 1059965 µs          |
+| ↳ TaskHeartbeat   | 0.33%                           | Abs Time 775312 µs           |
+| ↳ Tmr Svc         | ~0%                             | Abs Time 20 µs               |
+| **端到端延迟**         | **min 58 / avg 63 / max 68 ms** | 抖动 10ms                      |
+| **4 从机一轮耗时**      | **4.24 秒**                      | S1[1051] → S1[5291] = 4240ms |
+
+## 延迟拆解（avg 63ms）
+
+| 环节                            | 耗时          |
+| ----------------------------- | ----------- |
+| TaskPoll 的 osDelay(10) 等下一轮   | ~10ms       |
+| 发送 8 字节 @9600                 | 8.3ms       |
+| 从机处理 + 响应 13 字节               | ~15ms       |
+| 又一次 osDelay(10) 发现 rx_len     | ~10ms       |
+| MB_DONE + 入队 + 唤醒 TaskProcess | ~5ms        |
+| printf 一行                     | ~4ms        |
+| 其它                            | ~10ms       |
+| **合计**                        | **~63ms** ✅ |
+
+## 关键结论
+
+### ① 抖动 10ms 的来源
+
+`TaskPoll` 的 `osDelay(10)` 决定了"多久检查一次帧是否收完"。
+如果帧在 osDelay 开始时就收完了，延迟 58ms；在最末尾收完，68ms。
+**±5ms 抖动 = osDelay(10) 的必然结果**，不是 bug。
+
+### ② CPU 占用远低于预期
+
+理论上 printf 40 字符 @9600 = 42ms/帧 × 111 帧 = 4.7 秒 = 2% CPU。
+实测 TaskProcess 只有 0.45%。
+**原因：MicroLIB 的 fputc 很快，实测 printf 一行只要约 4ms（不是 42ms），因为 HAL_UART_Transmit 单字节调用开销小。**
+
+### ③ 瓶颈不在 CPU
+
+CPU 只用了 1.63%，说明还有 98% 余量。
+**瓶颈在 `last_send` 的 1000ms 轮询间隔**，不在处理能力。
+要提高吞吐量，只能缩短轮询间隔，不是优化代码。
+
+## 卡住记录
+
+| 现象                                   | 实际原因                                                                  | 怎么修                                                                |
+| ------------------------------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `vTaskGetRunTimeStats` 编译报 undefined | 缺 `configUSE_STATS_FORMATTING_FUNCTIONS`                              | 在 `FreeRTOSConfig.h` 的 `USER CODE BEGIN Defines` 里定义 `=1`          |
+| 两个时基函数重复定义                           | CubeMX 已生成 `__weak` 空壳，我写的 `uint32_t` 和它的 `unsigned long` 签名不一致，没覆盖成功 | 直接改 `USER CODE BEGIN 1` 里的 `__weak` 函数体，**保持返回类型 `unsigned long`** |
+| F411 没有 TIM6                         | F411 删掉了基本定时器 TIM6/TIM7                                               | 改用 TIM5（32 位，不溢出）                                                  |
