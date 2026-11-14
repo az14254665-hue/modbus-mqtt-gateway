@@ -27,6 +27,8 @@
 /* USER CODE BEGIN Includes */
 #include "stdio.h"
 #include "main.h"
+#include "task.h"
+#include "tim.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -87,6 +89,23 @@ void StartTaskHeartbeat(void *argument);
 void StartTaskProcess(void *argument);
 
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
+
+/* Hook prototypes */
+void configureTimerForRunTimeStats(void);
+unsigned long getRunTimeCounterValue(void);
+
+/* USER CODE BEGIN 1 */
+/* Functions needed when configGENERATE_RUN_TIME_STATS is on */
+void configureTimerForRunTimeStats(void)
+{
+    HAL_TIM_Base_Start(&htim5);
+}
+
+unsigned long getRunTimeCounterValue(void)
+{
+    return (unsigned long)__HAL_TIM_GET_COUNTER(&htim5);
+}
+/* USER CODE END 1 */
 
 /**
   * @brief  FreeRTOS initialization
@@ -170,7 +189,22 @@ void StartTaskHeartbeat(void *argument)
   /* Infinite loop */
   for(;;)
   {
-    printf("hello %lu  tim=%lu ,drop=%lu\r\n", (unsigned long)i++, (unsigned long)tim_tick_cnt, (unsigned long)drop_count);
+		printf("hello %lu\r\n", (unsigned long)i++);
+		
+		if((i % 10) == 0)
+		{
+			printf("STACK: Poll=%u Process=%u HB=%u\r\n",
+               (unsigned)uxTaskGetStackHighWaterMark((TaskHandle_t)TaskPollHandle),
+               (unsigned)uxTaskGetStackHighWaterMark((TaskHandle_t)TaskProcessHandle),
+               (unsigned)uxTaskGetStackHighWaterMark(NULL));
+		}
+		if((i % 60 ) == 0)
+		{
+			static char rt_buf[512];
+			vTaskGetRunTimeStats(rt_buf);
+			printf("\r\n=== CPU ===\r\n%s\r\n", rt_buf);
+		}
+		
 		HAL_GPIO_TogglePin(GPIOC, LED_Pin);
     osDelay(500);
   }
@@ -188,34 +222,57 @@ void StartTaskProcess(void *argument)
 {
   /* USER CODE BEGIN StartTaskProcess */
   ModbusFrame_t f;
-	uint32_t frame_cnt = 0;
+//	uint32_t frame_cnt = 0;
+	
+	static uint32_t lat_min = 0xFFFFFFFF;
+	static uint32_t lat_max = 0;
+	static uint32_t lat_sum = 0;
+	static uint32_t lat_cnt = 0;
   /* Infinite loop */
-  for(;;)
-  {
-		if(osMessageQueueGet(frameQueueHandle, &f, NULL, osWaitForever) == osOK)
-		{
-			frame_cnt++;
-			
-			if(f.is_exception)
-			{
-				printf("S%u: EXCEPTION %02X\r\n", f.slave_addr, f.except_code);
-			}
-			else
-			{
-				printf("S%u:", f.slave_addr);
-				for(uint8_t k = 0; k < f.reg_count; k++)
-				{
-					printf(" r%d=%u", k, f.regs[k]);
-				}
-				printf("  [%lu]\r\n", (unsigned long)f.timestamp);
-			}
-		}
-  }
+for(;;)
+{
+    if(osMessageQueueGet(frameQueueHandle, &f, NULL, osWaitForever) == osOK)
+    {
+        // 计算延迟
+        uint32_t now = HAL_GetTick();
+        uint32_t lat = now - f.timestamp;
+
+        lat_cnt++;
+        lat_sum += lat;
+        if (lat < lat_min) lat_min = lat;
+        if (lat > lat_max) lat_max = lat;
+
+        // 打印数据（原有逻辑）
+	
+				if (f.is_exception)
+					{
+							printf("S%u: EXCEPTION %02X\r\n", f.slave_addr, f.except_code);
+					}
+					else
+					{
+							printf("S%u:", f.slave_addr);
+							for (uint8_t k = 0; k < f.reg_count && k < 4; k++)
+							{
+									printf(" r%d=%u", k, (unsigned)f.regs[k]);
+							}
+							printf("  [%lu]\r\n", (unsigned long)f.timestamp);
+					}
+
+
+        // 每 20 条打一次统计
+        if ((lat_cnt % 20) == 0) {
+            printf("LAT: min=%lu avg=%lu max=%lu (n=%lu)\r\n",
+                   (unsigned long)lat_min,
+                   (unsigned long)(lat_sum / lat_cnt),
+                   (unsigned long)lat_max,
+                   (unsigned long)lat_cnt);
+        }
+    }
+}
   /* USER CODE END StartTaskProcess */
 }
 
 /* Private application code --------------------------------------------------*/
 /* USER CODE BEGIN Application */
-
 /* USER CODE END Application */
 
