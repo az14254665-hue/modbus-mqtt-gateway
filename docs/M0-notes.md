@@ -52,7 +52,7 @@
 | USART6 波特率 / 格式                                        | 115200 8N1                                                                    |
 | 代码生成 "Copy all used libraries into the project folder" | 是                                                                             |
 | Keil Use MicroLIB                                      | **是**（`useUlib=1`）                                                            |
-| Keil Optimization                                      | **Level 0（`-O0`，`Optim=2`）** ← 为了 M7/M10 能单步调试；**M12 做性能测量时要抬回 `-O3 -Otime`** |
+| Keil Optimization                                      | **`-O1`（`Optim=2`，`oTime=0`）** ← 为了 M7/M10 能单步调试（`Optim=2` 是**档位序号**，对应 `-O1`，不是 `-O0`）。**M12 测量时仍是 `-O1`，没抬回 `-O3`** |
 | 输出目录                                                   | `MDK-ARM\objects\`                                                            |
 | `core.autocrlf`                                        | `true`（Windows 标准；1300+ 条 `LF will be replaced by CRLF` 是通知不是错误）              |
 
@@ -861,6 +861,21 @@ USART2 DR → DMA → dma_buf[] → IDLE 中断 → 回调拷到 rx_buf → 解�
 3. 一问一答场景下 IDLE 足够
 
 # M12 记录 · 实测数据
+
+## 测量条件（**讲数据前必须先说这几条**）
+
+| 条件 | 值 | 来源 |
+|---|---|---|
+| 编译优化等级 | **`-O1`**（`Optim=2`，`oTime=0`） | `MDK-ARM/gateway.uvprojx:314-315` |
+| MicroLIB | 开（`useUlib=1`） | `gateway.uvprojx:190` |
+| 波特率 | USART2 = 9600 | `gateway.ioc` |
+| 从机数 | 4（`tools/slave.py`，pymodbus 3.16.1） | — |
+| 运行时长 | 2 分钟 | — |
+
+> ⚠️ **没抬回 `-O3`。** 所以这组数不是"最优代码"的成绩，也不是 `-O0` 的保守值，是 `-O1` 的中间值。
+> 好处：比 `-O0` 真实，比 `-O3` 保守，**下限是安全的**。
+> 坏处：**别在面试里说"我优化到了 1.63%"**——你什么都没优化，就是 `-O1` 跑出来的。
+> 要报更漂亮的数，得抬到 `-O3` 重测一遍；不抬也行，但要能主动说出"这是 -O1 数据"。
 
 ## 测量方法
 

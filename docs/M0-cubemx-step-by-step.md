@@ -205,7 +205,7 @@ D:\dsproject\modbus-mqtt-gateway\        ← 仓库根
 | 位置 | 项 | CubeMX 生成的默认 | 改成 | 为什么 |
 |---|---|---|---|---|
 | `Options for Target → Target` | **Use MicroLIB** | 未勾（`useUlib=0`） | **勾上** | 标准库的 `printf` 会触发半主机，要补一堆 `#pragma import(__use_no_semihosting)`；MicroLIB 小、快、省 Flash（后面 cJSON + FreeRTOS 要空间） |
-| `Options for Target → C/C++` | Optimization | `-O3 -Otime`（`Optim=4`） | **`-O1`** | `-O3 -Otime` 下单步会乱跳、局部变量被优化掉，M7/M10 定要调试。**M12 做性能测量时再抬回去** |
+| `Options for Target → C/C++` | Optimization | `-O3 -Otime`（`Optim=4`） | **`-O1`**（`Optim=2`，`oTime=0`） | `-O3 -Otime` 下单步会乱跳、局部变量被优化掉，M7/M10 定要调试。⚠️ **M12 测量时没抬回去，数据是在 `-O1` 下测的** |
 
 > 这两项不是"错误"，是"现在该不该这么激进"。M0 阶段先要能调试。
 
