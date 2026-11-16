@@ -8,8 +8,9 @@
 | 事实                                                       | 依据                            |
 | -------------------------------------------------------- | ----------------------------- |
 | 芯片封装 **STM32F411CEUx / UFQFPN48**                        | CubeMX 引脚图 + 板子丝印             |
-| **UFQFPN48 没有 PA9 / PA10**（CubeMX 里灰色是"封装没有"，不是"被占用"）    | 数据手册引脚复用表                     |
-| 板上排针丝印有 A9/A10，但芯片上没这两个引脚 → **这两根排针大概率悬空，不用**            | 原理图 Header2 vs UFQFPN48 引脚表   |
+| **PA9/PA10 芯片上是有的**（pin30/pin31，带 `USART1_TX`/`USART1_RX`）    | CubeMX 器件库 `db\mcu\STM32F411C(C-E)Ux.xml` 明写 `<Pin Name="PA9" Position="30">` 与 `<Signal Name="USART1_TX"/>` |
+| **但 A9/A10 排针被 DAP-Link 的 UART 占用** → 实测中 "配不了 USART1" 的真实原因是这个 | 用户板子接线：A9/A10 接 DAP-Link；DAP-Link 虚拟串口 = **COM4**（`USB\VID_0D28&PID_0204`） |
+| ⚠️ **原记录 "UFQFPN48 没有 PA9/PA10、丝印悬空" 是误诊，已作废** | 上一版 M0 记录写成"封装没有"，实为"被探针占用"。两者修法不同：前者换脚，后者拔探针 |
 | **USART6 在 P4 封装上只有 PA11/PA12 一组**（PC6/PC7 在 P4 上不存在）    | 数据手册 AF8 表                    |
 | **PA11/PA12 = USB D-/D+**，板上 USB-C 的 D-/D+ 经 10Ω 直连到这两个脚 | 黑药丸原理图（WeAct Black Pill V2.0） |
 | 黑药丸 +5V 排针直连 USB 5V，无保护 → **USB 和外接电源不能同时接**             | 同上                            |
@@ -96,8 +97,8 @@ Program Size: Code=3452 RO-data=464 RW-data=16 ZI-data=1096
 
 | 现象                                                      | 怀疑的原因               | 实际原因                                                              | 怎么修好的                                           |
 | ------------------------------------------------------- | ------------------- | ----------------------------------------------------------------- | ----------------------------------------------- |
-| CubeMX 里 PA9/PA10 是灰色，配不了 USART1                        | 以为是被外设占用            | **UFQFPN48 封装没有这两个引脚**                                            | 改用 USART6(PA11/PA12)                            |
-| 板上丝印有 A9/A10 却用不了                                       | 丝印误导                | 排针丝印沿用了 F103 版布局                                                  | 改用 CubeMX 能分配的口                                 |
+| CubeMX 里 PA9/PA10 是灰色，配不了 USART1                        | 以为是被外设占用（**这个怀疑其实是对的**）            | **A9/A10 排针接着 DAP-Link 的 UART**（DAP-Link 虚拟串口 = COM4）。芯片本身有这两个脚 | 改用 USART6(PA11/PA12)+CH340 做调试口，把 A9/A10 让给 DAP-Link |
+| ~~板上丝印有 A9/A10 却用不了 → 丝印误导、悬空~~                            | ~~丝印误导~~                | ❌ **此条为误诊，已作废**：A9/A10 不是悬空，是被 DAP-Link 实占 | 同上一行 |
 | CubeMX 生成出 `gateway\gateway\Core` 套娃                    | 以为 Location 就是最终目录  | **`Project Location` 是父目录，它会自动再加一层 Project Name**                 | 关 Keil+CubeMX，把内层内容剪到仓库根（相对路径 `../Core/...` 不断） |
 | `uart_flag` 替换了启动文件路径                                   | 以为工程文件坏了要重做         | `.uvprojx` 里 `startup_stm32f411xe.s` 被改成了 `uart_flag`             | 改回 `startup_stm32f411xe.s`                      |
 | `Flash Download failed - Target DLL has been cancelled` | 先怀疑 DAP-Link / 芯片锁死 | **① 输出目录指向已删的套娃目录 ② 板子接触不良**（两个独立原因叠加）                            | 输出目录改回、重插 DAP-Link                              |
