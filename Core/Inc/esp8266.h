@@ -7,8 +7,8 @@ typedef enum {
     AT_OK       = 1,   /* 收到整行 OK */
     AT_FAIL     = 2,   /* 收到整行 FAIL（连接失败） */
     AT_ERROR    = 3,   /* 收到整行 ERROR（参数/语法错） */
-    AT_TIMEOUT  = 4,   /* 超时，但收到过字节 */
-    AT_NO_LINK  = 5,   /* 超时，一个字节都没收到 */
+    AT_TIMEOUT  = 4,   /* 超时，收到过字节；此时可用 esp_get_rx_buf() 看回什么了 */
+    AT_NO_LINK  = 5,   /* 超时，一个字节都没收到；八成是没接线/波特率错/模块没上电 */
 } at_result_t;
 
 /* 发送一条 AT 指令并等待结论。

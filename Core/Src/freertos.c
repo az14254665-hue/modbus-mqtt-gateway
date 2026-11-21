@@ -40,7 +40,8 @@ extern uint32_t	tim_tick_cnt;
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+osThreadId_t TaskWifiHandle;
+extern void StartTaskWifi(void *argument);
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -81,7 +82,11 @@ const osMessageQueueAttr_t frameQueue_attributes = {
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
-
+const osThreadAttr_t TaskWifi_attributes = {
+  .name = "TaskWifi",
+  .stack_size = 512 * 4,          /* 512 字 = 2048 字节 */
+  .priority = (osPriority_t) osPriorityBelowNormal,   /* 7，比 Heartbeat(8) 还低 */
+};
 /* USER CODE END FunctionPrototypes */
 
 void StartTaskPoll(void *argument);
@@ -149,6 +154,7 @@ void MX_FREERTOS_Init(void) {
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
+  TaskWifiHandle = osThreadNew(StartTaskWifi, NULL, &TaskWifi_attributes);
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -274,5 +280,22 @@ for(;;)
 
 /* Private application code --------------------------------------------------*/
 /* USER CODE BEGIN Application */
+void StartTaskWifi(void *argument)
+{
+  /* USER CODE BEGIN StartTaskWifi */
+  osDelay(3000);    /* 等 ESP8266 启动（重要！） */
+
+  /* ① 确认模块活着 */
+  /* ② 连 WiFi */
+  /* ③ 读 IP */
+  /* 然后进循环：周期性检查连接状态 */
+
+  for(;;)
+  {
+    osDelay(10000);
+    /* 检查 WiFi 是否还连着 */
+  }
+  /* USER CODE END StartTaskWifi */
+}
 /* USER CODE END Application */
 
