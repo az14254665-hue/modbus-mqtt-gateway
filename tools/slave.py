@@ -11,6 +11,7 @@ slave.py —— PC 上模拟 Modbus RTU 从机（本项目专用）
 
 import sys
 import asyncio
+import logging
 
 from pymodbus.server import StartAsyncSerialServer
 from pymodbus.datastore import (
@@ -85,6 +86,14 @@ if __name__ == "__main__":
         print('  python -c "import serial.tools.list_ports as p; '
               '[print(x.device, x.description) for x in p.comports()]"')
         sys.exit(1)
+
+    # ---- 调试开关：想关掉就注释掉下面三行 ----
+    logging.basicConfig(
+        format="%(asctime)s %(name)s %(levelname)s: %(message)s",
+        datefmt="%H:%M:%S",
+        level=logging.DEBUG,
+    )
+    logging.getLogger("pymodbus").setLevel(logging.DEBUG)
 
     try:
         asyncio.run(main(sys.argv[1].upper()))

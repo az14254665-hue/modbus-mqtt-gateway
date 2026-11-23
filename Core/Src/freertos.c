@@ -26,9 +26,13 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "stdio.h"
+#include "stdlib.h"
 #include "main.h"
 #include "task.h"
 #include "tim.h"
+#include "wifi_config.h"
+#include "esp8266.h"
+#include "string.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -40,8 +44,7 @@ extern uint32_t	tim_tick_cnt;
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-osThreadId_t TaskWifiHandle;
-extern void StartTaskWifi(void *argument);
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -51,7 +54,12 @@ extern void StartTaskWifi(void *argument);
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN Variables */
-
+osThreadId_t TaskWifiHandle;
+const osThreadAttr_t TaskWifi_attributes = {
+  .name = "TaskWifi",
+  .stack_size = 512 * 4,          /* 512 字 = 2048 字节 */
+  .priority = (osPriority_t) osPriorityBelowNormal,   /* 7，比 Heartbeat(8) 还低 */
+};
 /* USER CODE END Variables */
 /* Definitions for TaskPoll */
 osThreadId_t TaskPollHandle;
@@ -82,11 +90,7 @@ const osMessageQueueAttr_t frameQueue_attributes = {
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
-const osThreadAttr_t TaskWifi_attributes = {
-  .name = "TaskWifi",
-  .stack_size = 512 * 4,          /* 512 字 = 2048 字节 */
-  .priority = (osPriority_t) osPriorityBelowNormal,   /* 7，比 Heartbeat(8) 还低 */
-};
+
 /* USER CODE END FunctionPrototypes */
 
 void StartTaskPoll(void *argument);
@@ -101,6 +105,8 @@ unsigned long getRunTimeCounterValue(void);
 
 /* USER CODE BEGIN 1 */
 /* Functions needed when configGENERATE_RUN_TIME_STATS is on */
+void StartTaskWifi(void *argument);
+
 void configureTimerForRunTimeStats(void)
 {
     HAL_TIM_Base_Start(&htim5);
@@ -194,15 +200,17 @@ void StartTaskHeartbeat(void *argument)
   /* USER CODE BEGIN StartTaskHeartbeat */
   /* Infinite loop */
   for(;;)
-  {
-		printf("hello %lu\r\n", (unsigned long)i++);
+  {		
+		if((i % 4) == 0)
+			printf("hello %lu\r\n", (unsigned long)i);
 		
 		if((i % 10) == 0)
 		{
-			printf("STACK: Poll=%u Process=%u HB=%u\r\n",
-               (unsigned)uxTaskGetStackHighWaterMark((TaskHandle_t)TaskPollHandle),
-               (unsigned)uxTaskGetStackHighWaterMark((TaskHandle_t)TaskProcessHandle),
-               (unsigned)uxTaskGetStackHighWaterMark(NULL));
+			printf("STACK: Poll=%u Process=%u HB=%u WIFI=%u\r\n",
+				(unsigned)uxTaskGetStackHighWaterMark((TaskHandle_t)TaskPollHandle),
+				(unsigned)uxTaskGetStackHighWaterMark((TaskHandle_t)TaskProcessHandle),
+				(unsigned)uxTaskGetStackHighWaterMark(NULL),
+				(unsigned)uxTaskGetStackHighWaterMark((TaskHandle_t)TaskWifiHandle));
 		}
 		if((i % 60 ) == 0)
 		{
@@ -211,8 +219,10 @@ void StartTaskHeartbeat(void *argument)
 			printf("\r\n=== CPU ===\r\n%s\r\n", rt_buf);
 		}
 		
+		i++;
+		
 		HAL_GPIO_TogglePin(GPIOC, LED_Pin);
-    osDelay(500);
+		osDelay(500);
   }
   /* USER CODE END StartTaskHeartbeat */
 }
@@ -283,19 +293,66 @@ for(;;)
 void StartTaskWifi(void *argument)
 {
   /* USER CODE BEGIN StartTaskWifi */
-  osDelay(3000);    /* 等 ESP8266 启动（重要！） */
+	at_result_t	 r;
+	char ip[16] = {0};
+	uint8_t retry;
+	uint8_t ip_retry;
+	
+	osDelay(3000);    /* 等 ESP8266 启动（重要！） */
+	
+	for(retry = 0; retry < 3; retry++)
+	{
+		r = esp_at_cmd("AT", 2000);
+		if(r == AT_OK)
+			break;
+		osDelay(1000);
+	}
+	if(r != AT_OK)
+	{
+		printf("ESP8266 NO RESPONSE, r=%d\r\n", r);
+	}
+	else
+	{
+		printf("ESP8266 OK\r\n");
 
-  /* ① 确认模块活着 */
-  /* ② 连 WiFi */
-  /* ③ 读 IP */
-  /* 然后进循环：周期性检查连接状态 */
-
-  for(;;)
-  {
-    osDelay(10000);
-    /* 检查 WiFi 是否还连着 */
-  }
-  /* USER CODE END StartTaskWifi */
+		if(esp_at_cmd("AT+CWMODE=1", 2000) != AT_OK)
+		{
+			printf("CWMODE FAIL\r\n");
+		}
+		else
+		{
+			char cmd[128];
+			snprintf(cmd, sizeof(cmd), "AT+CWJAP=\"%s\",\"%s\"", WIFI_SSID, WIFI_PASS);
+			if(esp_at_cmd(cmd, 15000) != AT_OK)
+			{
+				printf("CWJAP FAIL\r\n");
+				const char *p = strstr(esp_get_rx_buf(), "+CWJAP:");
+				if (p) {
+					int code = atoi(p + 7);    /* 跳过 "+CWJAP:" 7 个字符 */
+					printf("CWJAP failed, reason=%d\r\n", code);
+				}
+			}
+			else
+			{
+				for(ip_retry = 0; ip_retry < 10; ip_retry++)
+				{
+					if(esp_at_cmd("AT+CIFSR", 3000) == AT_OK &&
+						esp_parse_staip(esp_get_rx_buf(), ip) &&
+						strcmp(ip, "0.0.0.0") != 0)
+					{
+						printf("WIFI READY IP=%s\r\n", ip);
+						break;
+					}
+				}
+			}
+		}
+	}
+	
+	for(;;)
+	{
+		osDelay(10000);
+	}
+	/* USER CODE END StartTaskWifi */
 }
 /* USER CODE END Application */
 
