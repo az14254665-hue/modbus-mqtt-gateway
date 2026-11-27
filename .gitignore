@@ -52,8 +52,7 @@ venv/
 
 # ---- 本地私有配置（含 WiFi 密码，绝不提交）----
 Core/Inc/wifi_config.h
-
-# ---- 本地文档（不进仓库）----
 docs/interview-qa.md
 docs/serial_session_*.txt
 
+esp8266_backup_original.bin

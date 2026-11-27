@@ -87,13 +87,15 @@ if __name__ == "__main__":
               '[print(x.device, x.description) for x in p.comports()]"')
         sys.exit(1)
 
-    # ---- 调试开关：想关掉就注释掉下面三行 ----
+    # ---- 调试开关：排查"收不到帧"时改成 DEBUG，平时保持 WARNING ----
+    # 用法：python slave.py COM6 --debug
+    log_level = logging.DEBUG if "--debug" in sys.argv else logging.WARNING
     logging.basicConfig(
         format="%(asctime)s %(name)s %(levelname)s: %(message)s",
         datefmt="%H:%M:%S",
-        level=logging.DEBUG,
+        level=log_level,
     )
-    logging.getLogger("pymodbus").setLevel(logging.DEBUG)
+    logging.getLogger("pymodbus").setLevel(log_level)
 
     try:
         asyncio.run(main(sys.argv[1].upper()))

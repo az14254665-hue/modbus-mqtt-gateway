@@ -33,6 +33,7 @@
 #include "wifi_config.h"
 #include "esp8266.h"
 #include "string.h"
+#include "mqtt.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -72,7 +73,7 @@ const osThreadAttr_t TaskPoll_attributes = {
 osThreadId_t TaskHeartbeatHandle;
 const osThreadAttr_t TaskHeartbeat_attributes = {
   .name = "TaskHeartbeat",
-  .stack_size = 128 * 4,
+  .stack_size = 192 * 4,     /* M14: 128→192，栈余量已贴 50 字门槛 */
   .priority = (osPriority_t) osPriorityBelowNormal1,
 };
 /* Definitions for TaskProcess */
@@ -314,7 +315,7 @@ void StartTaskWifi(void *argument)
 	else
 	{
 		printf("ESP8266 OK\r\n");
-
+		
 		if(esp_at_cmd("AT+CWMODE=1", 2000) != AT_OK)
 		{
 			printf("CWMODE FAIL\r\n");

@@ -24,4 +24,13 @@ const char *esp_get_rx_buf(void);
  * 返回 1 成功，0 失败。out 至少 16 字节。 */
 uint8_t esp_parse_staip(const char *buf, char *out);
 
+/* 收固定字节数（原始二进制）。返回实际收到的字节数。 */
+uint16_t at_recv_bytes(uint8_t *buf, uint16_t count, uint32_t timeout_ms);
+
+/* 等单个字符出现。返回 1 = 收到，0 = 超时。 */
+uint8_t at_wait_char(char c, uint32_t timeout_ms);
+
+/* 等一段字符串出现（只收不发）。返回 1 = 收到，0 = 超时。 */
+uint8_t at_wait_str(const char *s, uint32_t timeout_ms);
+
 #endif

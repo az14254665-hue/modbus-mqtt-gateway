@@ -92,3 +92,77 @@ uint8_t esp_parse_staip(const char *buf, char *out)
 
     return (n > 0) ? 1 : 0;
 }
+
+uint16_t at_recv_bytes(uint8_t *buf, uint16_t count, uint32_t timeout_ms)
+{
+    uint32_t start_tick = HAL_GetTick();
+    uint16_t i = 0;
+
+    if (buf == NULL || count == 0)
+        return 0;
+
+    while (i < count && (HAL_GetTick() - start_tick) < timeout_ms)
+    {
+        uint32_t elapsed = HAL_GetTick() - start_tick;
+		uint32_t remain = timeout_ms - elapsed;
+
+        if (HAL_UART_Receive(&huart1, &buf[i], 1, remain) != HAL_OK)
+            continue;
+
+        i++;
+    }
+    return i;
+}
+
+uint8_t at_wait_char(char c, uint32_t timeout_ms)
+{
+	uint32_t start_tick = HAL_GetTick();
+	uint8_t	 ch;
+	
+	while( HAL_GetTick() - start_tick < timeout_ms)
+	{
+		uint32_t elapsed = HAL_GetTick() - start_tick;
+		uint32_t remain = timeout_ms - elapsed;
+		
+		if(HAL_UART_Receive(&huart1, &ch, 1, remain) != HAL_OK)
+			continue;
+		
+		if(ch == (uint8_t)c)
+			return 1;
+	}
+	return 0;
+}
+
+uint8_t at_wait_str(const char *s, uint32_t timeout_ms)
+{
+	static char buf[256];
+	uint32_t start_tick = HAL_GetTick();
+	uint32_t idx = 0;
+	uint8_t ch;
+	uint32_t elapsed = HAL_GetTick() - start_tick;
+	uint32_t remain = timeout_ms - elapsed;
+	
+	if(s == NULL || s[0] == '\0')
+		return 0;
+	
+	memset(buf, 0, sizeof(buf));
+	
+	while( HAL_GetTick() - start_tick < timeout_ms)
+	{
+		uint32_t elapsed = HAL_GetTick() - start_tick;
+		uint32_t remain = timeout_ms - elapsed;
+		
+		if(HAL_UART_Receive(&huart1, &ch, 1, remain) != HAL_OK)
+			continue;
+		
+		if(idx < sizeof(buf) - 1)
+		{
+			buf[idx++] 	= ch;
+			buf[idx] 	= '\0';
+		}
+		
+		if(strstr(buf, s) != NULL)
+			return 1;
+	}
+	return 0;
+}
