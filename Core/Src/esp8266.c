@@ -2,8 +2,26 @@
 #include "stdio.h"
 #include "string.h"
 #include "usart.h"
+#include "cmsis_os.h"
 
 static char esp_buf[256]; 
+
+/* ===== USART1 接收环形缓冲（DMA IDLE 写入，任务读取）===== */
+#define AT_RING_SIZE   512
+
+static  uint8_t  at_dma_buf[64];          /* DMA 目标缓冲，IDLE 一帧最长 64 字节 */
+static volatile uint8_t  at_ring[AT_RING_SIZE];
+static volatile uint16_t at_ring_head = 0;   /* 中断写 */
+static volatile uint16_t at_ring_tail = 0;   /* 任务写 */
+static volatile uint32_t at_ring_overflow = 0;  /* 溢出计数，调试用 */
+
+/* 供外部（usart.c 的回调）调用 */
+void at_ring_start(void);      /* 启动 DMA 接收，上电调一次 */
+
+void  at_ring_flush(void)
+{
+	at_ring_tail = at_ring_head;
+}
 
 at_result_t esp_at_cmd(const char *cmd, uint32_t timeout_ms)
 {
@@ -14,6 +32,7 @@ at_result_t esp_at_cmd(const char *cmd, uint32_t timeout_ms)
 		uint32_t 	line_start	=	0;
 		
 	memset(esp_buf, 0 , sizeof(esp_buf));
+	at_ring_flush();                     
     /* 2. 发 cmd */
 	HAL_UART_Transmit(&huart1, (uint8_t *)cmd, strlen(cmd), HAL_MAX_DELAY);
     /* 3. 发 "\r\n" */
@@ -24,8 +43,11 @@ at_result_t esp_at_cmd(const char *cmd, uint32_t timeout_ms)
     while((HAL_GetTick() - start_tick) < timeout_ms)
     {
 		/* 4a. 收一个字节，超时给 10ms（短，让外层总超时说话） */
-        if(HAL_UART_Receive(&huart1, &ch, 1, 10) != HAL_OK)
-            continue;	/* 这 10ms 没收到，回外层继续等 */
+         if (!at_ring_get(&ch))
+        {
+            osDelay(1);
+            continue;
+        }
 		
 		rx_count ++;
 		
@@ -103,13 +125,10 @@ uint16_t at_recv_bytes(uint8_t *buf, uint16_t count, uint32_t timeout_ms)
 
     while (i < count && (HAL_GetTick() - start_tick) < timeout_ms)
     {
-        uint32_t elapsed = HAL_GetTick() - start_tick;
-		uint32_t remain = timeout_ms - elapsed;
-
-        if (HAL_UART_Receive(&huart1, &buf[i], 1, remain) != HAL_OK)
-            continue;
-
-        i++;
+		if(at_ring_get(&buf[i]))
+			i++;
+		else
+			osDelay(1);
     }
     return i;
 }
@@ -121,14 +140,15 @@ uint8_t at_wait_char(char c, uint32_t timeout_ms)
 	
 	while( HAL_GetTick() - start_tick < timeout_ms)
 	{
-		uint32_t elapsed = HAL_GetTick() - start_tick;
-		uint32_t remain = timeout_ms - elapsed;
-		
-		if(HAL_UART_Receive(&huart1, &ch, 1, remain) != HAL_OK)
-			continue;
-		
-		if(ch == (uint8_t)c)
-			return 1;
+		if(at_ring_get(&ch))
+		{
+			if(ch == (uint8_t)c)
+				return 1;
+		}
+		else
+		{
+			osDelay(1);
+		}
 	}
 	return 0;
 }
@@ -139,8 +159,6 @@ uint8_t at_wait_str(const char *s, uint32_t timeout_ms)
 	uint32_t start_tick = HAL_GetTick();
 	uint32_t idx = 0;
 	uint8_t ch;
-	uint32_t elapsed = HAL_GetTick() - start_tick;
-	uint32_t remain = timeout_ms - elapsed;
 	
 	if(s == NULL || s[0] == '\0')
 		return 0;
@@ -149,20 +167,62 @@ uint8_t at_wait_str(const char *s, uint32_t timeout_ms)
 	
 	while( HAL_GetTick() - start_tick < timeout_ms)
 	{
-		uint32_t elapsed = HAL_GetTick() - start_tick;
-		uint32_t remain = timeout_ms - elapsed;
-		
-		if(HAL_UART_Receive(&huart1, &ch, 1, remain) != HAL_OK)
+		if(!at_ring_get(&ch))
+		{
+			osDelay(1);
 			continue;
+		}
 		
 		if(idx < sizeof(buf) - 1)
 		{
-			buf[idx++] 	= ch;
-			buf[idx] 	= '\0';
+			buf[idx++] = ch;
+			buf[idx] = '\0';
 		}
 		
 		if(strstr(buf, s) != NULL)
 			return 1;
 	}
 	return 0;
+}
+
+/* 1. 启动 DMA 接收（上电调一次） */
+void at_ring_start(void)
+{
+	HAL_UARTEx_ReceiveToIdle_DMA(&huart1, at_dma_buf, sizeof(at_dma_buf));
+}
+
+/* 2. 中断里调用：把 DMA 收到的 Size 字节搬进环形缓冲 */
+void at_ring_push(const uint8_t *data, uint16_t size)
+{
+	for(uint16_t i = 0;i < size; i++)
+	{
+		uint16_t next = (uint16_t)((at_ring_head + 1) % AT_RING_SIZE);
+		if(next != at_ring_tail)
+		{
+			at_ring[at_ring_head] = data[i];
+			at_ring_head = next;
+		}
+		else
+		{
+			at_ring_overflow++;
+		}
+	}
+}
+
+/* 3. 任务里调用：取一个字节。返回 1=拿到，0=空 */
+uint8_t at_ring_get(uint8_t *out)
+{
+	if(at_ring_tail == at_ring_head)
+		return 0;
+	
+	*out = at_ring[at_ring_tail];
+	at_ring_tail = (uint16_t)((at_ring_tail + 1) % AT_RING_SIZE);
+	
+	return 1;
+}
+
+void at_ring_on_idle(uint16_t size)
+{
+	at_ring_push(at_dma_buf, size);
+	HAL_UARTEx_ReceiveToIdle_DMA(&huart1, at_dma_buf, sizeof(at_dma_buf));
 }

@@ -3,6 +3,7 @@
 #include "esp8266.h"
 #include "stdio.h"
 #include "string.h"
+#include "cmsis_os.h"
 
 #define MQTT_RX_BUF_SIZE 512
 
@@ -106,16 +107,12 @@ mqtt_result_t mqtt_connect(const char *host, uint16_t port,
 						  const char *client_id,
 						  const char *user, const char *pass)
 {
+	/* === ① 清空残留 === */
+	at_ring_flush();
+	
 	char cmd[128];
 	uint8_t pkt[256];
 	uint16_t len;
-	uint8_t junk[32];
-	
-	/* === ① 清空残留 === */
-	while(HAL_UART_Receive(&huart1, junk, sizeof(junk), 20) == HAL_OK)
-	{
-		/*丢弃*/
-	}
 	
 	/* === ② TCP 连接 === */
 	snprintf(cmd, sizeof(cmd),  "AT+CIPSTART=\"TCP\",\"%s\",%u", host, port);
@@ -128,6 +125,8 @@ mqtt_result_t mqtt_connect(const char *host, uint16_t port,
 		return MQTT_ERR_SEND;
 	
 	/* === ④ CIPSEND， 等'>' === */
+	at_ring_flush();
+
 	snprintf(cmd, sizeof(cmd), "AT+CIPSEND=%u\r\n", len);
 	HAL_UART_Transmit(&huart1, (uint8_t *)cmd, strlen(cmd), 1000);
 	if(!at_wait_char('>', 3000))
@@ -146,22 +145,15 @@ mqtt_result_t mqtt_connect(const char *host, uint16_t port,
 
     while ((HAL_GetTick() - rx_start) < 5000 && rx_idx < sizeof(rxbuf) - 1)
     {
-        uint32_t elapsed = HAL_GetTick() - rx_start;
-		uint32_t remain = 5000 - elapsed;
-		
-		uint32_t rd_to = (rx_idx > 0) ? 600 : 3000;
-		if(rd_to > remain)
-			rd_to = remain;
-
-        if (HAL_UART_Receive(&huart1, &ch, 1, rd_to) != HAL_OK)
-        {
-            if (rx_idx > 0)
-                break;             /* 收到过东西，现在安静了 → 结束 */
-            continue;
-        }
-
-        rxbuf[rx_idx++] = (char)ch;
-        rxbuf[rx_idx]   = '\0';
+		if(at_ring_get(&ch))
+		{
+			rxbuf[rx_idx++] = (char)ch;
+			rxbuf[rx_idx] = '\0';
+		}
+		else
+		{
+			osDelay(1);
+		}
     }
 
     for (uint16_t k = 0; k < rx_idx; k++)
@@ -257,6 +249,8 @@ mqtt_result_t mqtt_publish(const char *topic, const char *payload)
 		return MQTT_ERR_SEND;
 	
 	/* ② CIPSEND */
+	at_ring_flush();
+	
 	snprintf(cmd, sizeof(cmd), "AT+CIPSEND=%u\r\n", len);
 	HAL_UART_Transmit(&huart1, (uint8_t *)cmd, strlen(cmd), 1000);
 	if(!at_wait_char('>', 3000))
@@ -271,20 +265,15 @@ mqtt_result_t mqtt_publish(const char *topic, const char *payload)
 	
 	while((HAL_GetTick() - rx_start) < 3000 && rx_idx < sizeof(rxbuf) - 1)
 	{
-		uint32_t elapsed = HAL_GetTick() - rx_start;
-		uint32_t remain = 3000 - elapsed;
-		uint32_t rd_to = (rx_idx > 0) ? 600 : 2000;
-		if(rd_to > remain)
-			rd_to = remain;
-		if(HAL_UART_Receive(&huart1, &ch, 1, rd_to) != HAL_OK)
+        if (at_ring_get(&ch))
+		{                               
+            rxbuf[rx_idx++] = (char)ch;
+            rxbuf[rx_idx]   = '\0';
+        } 
+		else 
 		{
-			if(rx_idx > 0)
-				break;
-			continue;
-		}
-		
-		rxbuf[rx_idx++] = (char)ch;
-		rxbuf[rx_idx] = '\0';
+            osDelay(1);
+        }
 	}
 	
 	/* ⑤ 检查 SEND OK */

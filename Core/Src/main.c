@@ -30,6 +30,7 @@
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "string.h"
+#include "esp8266.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -413,11 +414,16 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
     if (huart->Instance == USART2)
     {
-            memcpy(rx_buf, dma_buf, Size);
-            mb[cur_slave].rx_len = Size;
-        }
-
-        HAL_UARTEx_ReceiveToIdle_DMA(&huart2, dma_buf, sizeof(dma_buf));
+        memcpy(rx_buf, dma_buf, Size);
+        mb[cur_slave].rx_len = Size;
+		
+		HAL_UARTEx_ReceiveToIdle_DMA(&huart2, dma_buf, sizeof(dma_buf));
+    }
+	else if(huart->Instance == USART1)
+	{
+		at_ring_on_idle(Size);
+	}
+        
 }
 /* USER CODE END 4 */
 

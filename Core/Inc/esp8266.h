@@ -33,4 +33,10 @@ uint8_t at_wait_char(char c, uint32_t timeout_ms);
 /* 等一段字符串出现（只收不发）。返回 1 = 收到，0 = 超时。 */
 uint8_t at_wait_str(const char *s, uint32_t timeout_ms);
 
+void at_ring_start(void);
+void at_ring_push(const uint8_t *data, uint16_t size);
+uint8_t at_ring_get(uint8_t *out);
+void at_ring_on_idle(uint16_t size);
+void  at_ring_flush(void);
+
 #endif

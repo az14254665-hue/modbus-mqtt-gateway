@@ -74,7 +74,7 @@ osThreadId_t TaskWifiHandle;
 const osThreadAttr_t TaskWifi_attributes = {
   .name = "TaskWifi",
   .stack_size = 640 * 4,          /* 512 字 = 2048 字节  + json[96]*/
-  .priority = (osPriority_t) osPriorityHigh,   /* 7，比 Heartbeat(8) 还低 */
+  .priority = (osPriority_t) osPriorityBelowNormal,   /* 7，比 Heartbeat(8) 还低 */
 };
 /* USER CODE END Variables */
 /* Definitions for TaskPoll */
@@ -88,7 +88,7 @@ const osThreadAttr_t TaskPoll_attributes = {
 osThreadId_t TaskHeartbeatHandle;
 const osThreadAttr_t TaskHeartbeat_attributes = {
   .name = "TaskHeartbeat",
-  .stack_size = 192 * 4,     /* M14: 128→192，栈余量已贴 50 字门槛 */
+  .stack_size = 128 * 4,
   .priority = (osPriority_t) osPriorityBelowNormal1,
 };
 /* Definitions for TaskProcess */
@@ -329,6 +329,13 @@ void StartTaskWifi(void *argument)
 	uint8_t retry;
 	uint8_t ip_retry;
 	uint8_t mqtt_ready = 0;
+	uint8_t flush[64];
+	
+	at_ring_start(); 
+	
+	memset(flush, '\r', sizeof(flush));
+	HAL_UART_Transmit(&huart1, flush, sizeof(flush), 1000);
+	osDelay(500); /* 让它消化掉，回 SEND OK 或超时 */
 	
 	HAL_UART_Transmit(&huart1, (uint8_t *)"AT+RST\r\n", 8, 1000);
 	osDelay(3000);    /* 等 ESP8266 启动（重要！） */
@@ -399,12 +406,7 @@ void StartTaskWifi(void *argument)
 			osDelay(5000);
 			continue;
 		}
-		
-//		printf("snap: v=%u%u%u%u ex=%u%u%u%u\r\n",
-//       g_gw[0].valid, g_gw[1].valid, g_gw[2].valid, g_gw[3].valid,
-//       g_gw[0].is_exception, g_gw[1].is_exception,
-//       g_gw[2].is_exception, g_gw[3].is_exception);
-		
+				
 		uint8_t sent = 0;
 
 		for (uint8_t i = 0; i < GW_SLAVE_NUM; i++)
