@@ -7,13 +7,6 @@
 
 #define MQTT_RX_BUF_SIZE 512
 
-#if MQTT_DEBUG
-    printf("PUB len=%u: ", len);
-    for (uint16_t k = 0; k < len; k++)
-        printf("%02X ", pkt[k]);
-    printf("\r\n");
-#endif
-
 static uint16_t mqtt_write_str(uint8_t *buf, const char *s)
 {
 	uint16_t len = (uint16_t)strlen(s);
@@ -44,16 +37,27 @@ static uint8_t mqtt_encode_remaining(uint32_t len, uint8_t *out)
 }
 
 uint16_t mqtt_build_connect(uint8_t *buf, const char *client_id,
-                            const char *user, const char *pass)
+                            const char *user, const char *pass,
+                            const char *will_topic, const char *will_payload)
 {
     uint16_t p = 0;
 	uint8_t  flags = 0x02;
+	uint8_t  has_will = 0;
 	
 	if(buf == NULL || client_id == NULL)
 		return 0;
 	
 	if(pass && pass[0] && (!user || !user[0]))
 		return 0;
+	
+	/* Will 只有 topic 非空才生效（MQTT 规范：Will Flag=0 时 QoS/Retain 必须为 0） */
+	if (will_topic && will_topic[0])
+	{
+		has_will = 1;
+		flags |= 0x04;              /* bit2: Will Flag = 1 */
+		flags |= 0x20;              /* bit5: Will Retain = 1（新订阅者立刻收到状态） */
+		/* bit3-4: Will QoS = 00（QoS 0） */
+	}
 	
 	buf[p++] = 0x10;
 	
@@ -83,7 +87,15 @@ uint16_t mqtt_build_connect(uint8_t *buf, const char *client_id,
 	buf[p++] = 0x3c;
 	
 	/*载荷：每个字符串先写 2 字节长度，再写内容*/
+	/* 顺序固定：Client ID → Will Topic → Will Message → Username → Password */
 	p += mqtt_write_str(buf + p, client_id);
+
+	if (has_will)
+	{
+		p += mqtt_write_str(buf + p, will_topic);
+		p += mqtt_write_str(buf + p, (will_payload && will_payload[0]) ? will_payload : "");
+	}
+
 	if(user && user[0])
 		p += mqtt_write_str(buf + p, user);
 	if(pass && pass[0])
@@ -105,7 +117,8 @@ uint16_t mqtt_build_connect(uint8_t *buf, const char *client_id,
 
 mqtt_result_t mqtt_connect(const char *host, uint16_t port,
 						  const char *client_id,
-						  const char *user, const char *pass)
+						  const char *user, const char *pass,
+						  const char *will_topic, const char *will_payload)
 {
 	/* === ① 清空残留 === */
 	at_ring_flush();
@@ -120,9 +133,16 @@ mqtt_result_t mqtt_connect(const char *host, uint16_t port,
 		return MQTT_ERR_TCP;
 	
 	/* === ③ 拼 CONNECT === */
-	len = mqtt_build_connect(pkt, client_id, user, pass);
+	len = mqtt_build_connect(pkt, client_id, user, pass, will_topic, will_payload);
 	if(len == 0)
 		return MQTT_ERR_SEND;
+	
+	#if MQTT_DEBUG
+	printf("CONN len=%u: ", len);
+	for (uint16_t k = 0; k < len; k++)
+		printf("%02X ", pkt[k]);
+	printf("\r\n");
+	#endif
 	
 	/* === ④ CIPSEND， 等'>' === */
 	at_ring_flush();
@@ -149,6 +169,17 @@ mqtt_result_t mqtt_connect(const char *host, uint16_t port,
 		{
 			rxbuf[rx_idx++] = (char)ch;
 			rxbuf[rx_idx] = '\0';
+
+			/* +IPD,4: 之后 4 字节 CONNACK 到齐 → 立刻退出，不等满 5 秒 */
+			if (rx_idx >= 11)
+			{
+				uint8_t ready = 0;
+				for (uint16_t k = 0; k + 11 <= rx_idx; k++)
+				{
+					if (memcmp(&rxbuf[k], "+IPD,4:", 7) == 0) { ready = 1; break; }
+				}
+				if (ready) break;
+			}
 		}
 		else
 		{
@@ -156,9 +187,12 @@ mqtt_result_t mqtt_connect(const char *host, uint16_t port,
 		}
     }
 
+#if MQTT_DEBUG
+    printf("CONN RX(%u): ", rx_idx);
     for (uint16_t k = 0; k < rx_idx; k++)
         printf("%02X ", (uint8_t)rxbuf[k]);
     printf("\r\n");
+#endif
 
     /* === ⑦ 检查 SEND OK === */
     uint8_t has_sendok = 0;
@@ -269,6 +303,17 @@ mqtt_result_t mqtt_publish(const char *topic, const char *payload)
 		{                               
             rxbuf[rx_idx++] = (char)ch;
             rxbuf[rx_idx]   = '\0';
+
+            /* 收到 SEND OK 立刻退出，不等满 3 秒 */
+            if (rx_idx >= 7)
+            {
+                uint8_t hit = 0;
+                for (uint16_t k = 0; k + 7 <= rx_idx; k++)
+                {
+                    if (memcmp(&rxbuf[k], "SEND OK", 7) == 0) { hit = 1; break; }
+                }
+                if (hit) break;
+            }
         } 
 		else 
 		{

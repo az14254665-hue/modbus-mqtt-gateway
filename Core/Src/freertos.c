@@ -382,8 +382,11 @@ void StartTaskWifi(void *argument)
 					{
 						printf("WIFI READY IP=%s\r\n", ip);
 						/* ===== 连 broker（只连一次）===== */
+						/* 遗嘱：异常断线时 broker 代发 {"online":false} 到 gw/stm32gw/status
+						 * 注意：broker 要等 keepalive×1.5 = 90 秒才发现断线 */
 						if (mqtt_connect("134.175.137.69", 1883,
-										 "stm32gw", "stm32gw", "12345678") == MQTT_OK)
+										 "stm32gw", "stm32gw", "12345678",
+										 "gw/stm32gw/status", "{\"online\":false}") == MQTT_OK)
 						{
 							printf("MQTT CONNECTED\r\n");
 							mqtt_ready = 1;

@@ -15,12 +15,15 @@ typedef enum {
 
 
 
-uint16_t mqtt_build_connect(uint8_t *buf, const char *client_id,const char *user, const char *pass);
+uint16_t mqtt_build_connect(uint8_t *buf, const char *client_id,
+                            const char *user, const char *pass,
+                            const char *will_topic, const char *will_payload);
 
 
 mqtt_result_t mqtt_connect(const char *host, uint16_t port,
 						  const char *client_id,
-						  const char *user, const char *pass);
+						  const char *user, const char *pass,
+						  const char *will_topic, const char *will_payload);
 
 uint16_t mqtt_build_publish(uint8_t *buf, const char *topic, const char *payload);
 mqtt_result_t mqtt_publish(const char *topic, const char *payload);
