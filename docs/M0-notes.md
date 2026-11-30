@@ -1349,9 +1349,7 @@ tools/slave.py                  加了 logging.DEBUG 开关，排查 pymodbus �
 21:48:22 PUBLISH result = 1 ← 收到 SEND OK，代码判成功
 ```
 
-
 **服务器日志**：
-
 
 ```
 Client stm32gw has exceeded timeout, disconnecting. ← 90 秒后被踢
@@ -1403,3 +1401,184 @@ tools/check_mqtt.py  PC 端验证 broker 连通性（认证 + 收发往返）
 - Modbus 数据 → JSON → PUBLISH
 - 检查 cJSON 的 malloc 与 ProjectManager.HeapSize（已改 0x1000）
 - 补 CONNACK 返回码分支
+
+# M15 记录 · 主题设计 + 4 从机数据上云 + 遗嘱
+
+## 1. 目标
+
+1. 定主题规范：`gw/{设备ID}/slave/{从机号}/data`，4 个从机各一条
+2. 把 Modbus 采到的 4 个寄存器封装成 JSON 发上去
+3. 加遗嘱消息：设备离线时 broker 代发 `{"online":false}` 到 `gw/stm32gw/status`
+
+## 2. 两个偏离手册的决定
+
+| 手册                   | 你的做法                     | 理由                                            |
+| -------------------- | ------------------------ | --------------------------------------------- |
+| cJSON 组报文            | **手拼 `snprintf`**        | 堆只 4KB，`cJSON_Print` 每 4 秒 malloc 4 次，跑几小时必碎片 |
+| `AT+MQTTUSERCFG` 设遗嘱 | **手拼 CONNECT 的 Will 字段** | 固件没这条指令（M14 已确认）                              |
+
+## 3. 数据流设计（TaskProcess → TaskWifi，无锁快照）
+
+```
+typedef struct {
+    uint16_t regs[4];
+    uint8_t  reg_count;
+    uint8_t  is_exception;
+    uint8_t  valid;        /* 最后写，作为就绪标志 */
+    uint32_t ts;
+} gw_snapshot_t;
+```
+
+- **TaskProcess 写：先写数据，最后 `valid = 1`**
+- **TaskWifi 读：先查 `valid`，再读数据**
+- **单生产者单消费者，不需要临界区**
+- **和 M9 队列无锁是同一个道理**
+- **极端情况：读到半新半旧的数据，但不会崩、不会死锁**
+
+## 4. USART1 改 DMA + 环形缓冲（本卡最大的工程改动）
+
+**修改项目**：CubeMX：USART1_RX → DMA2_Stream2，Mode = NORMAL，NVIC 优先级 5
+
+| 项               | 改之前                       | 改之后                        |
+| --------------- | ------------------------- | -------------------------- |
+| **接收方式**        | `HAL_UART_Receive` 轮询     | DMA + IDLE 中断 + 环形缓冲       |
+| **CPU 占用**      | `TaskWifi` 51%，`IDLE` 47% | `TaskWifi` < 1%，`IDLE` 97% |
+| **一轮耗时**        | 16 秒                      | 4.1 秒                      |
+| **`sent=` 稳定性** | 3/0/2/4 抖动                | 稳定 4                       |
+
+**注意**：flush只在esp_at_cmd开头调用，wait类函数不能flush，如果写入了，会导致把刚发的命令的回应全清掉了，`>` 永远等不到。
+
+## 5. 手拼遗嘱字段
+
+| 字节    | 值                           | 含义                                            |
+| ----- | --------------------------- | --------------------------------------------- |
+| 0     | `10`                        | CONNECT                                       |
+| 1     | `4B`                        | Remaining Length = 75（1 字节，因为 75 < 128）       |
+| 2-7   | `00 04 M Q T T`             | 协议名                                           |
+| 8     | `04`                        | 3.1.1                                         |
+| 9     | `E6`                        | flags：用户名+密码+WillRetain+WillFlag+CleanSession |
+| 10-11 | `00 3C`                     | keepalive 60                                  |
+| 12-20 | `00 07 "stm32gw"`           | Client ID                                     |
+| 21-39 | `00 11 "gw/stm32gw/status"` | **Will Topic（17 字节）**                         |
+| 40-57 | `00 10 {"online":false}`    | **Will Message（16 字节）**                       |
+| 58-66 | `00 07 "stm32gw"`           | Username                                      |
+| 67-76 | `00 08 "12345678"`          | Password                                      |
+
+## 6. 实测数据
+
+### 6.1 CONNECT 报文（含遗嘱，77 字节）
+
+```
+18:58:23.550 « CONN len=77: 10 4B 00 04 4D 51 5
+18:58:23.552 « 4 54 04 E6 00 3C 00 07 73 74 6D 
+18:58:23.556 « 33 32 67 77 00 11 67 77 2F 73 74
+18:58:23.559 «  6D 33 32 67 77 2F 73 74 61 74 7
+18:58:23.563 « 5 73 00 10 7B 22 6F 6E 6C 69 6E 
+18:58:23.566 « 65 22 3A 66 61 6C 73 65 7D 00 07
+18:58:23.570 «  73 74 6D 33 32 67 77 00 08 31 3
+18:58:23.573 « 2 33 34 35 36 37 38  
+18:58:23.757 « CONN RX(41): 0D 0A 52 65 63 76 2
+18:58:23.760 « 0 37 37 20 62 79 74 65 73 0D 0A 
+18:58:23.765 « 0D 0A 53 45 4E 44 20 4F 4B 0D 0A
+18:58:23.768 «  0D 0A 2B 49 50 44 2C 34 3A 20 0
+18:58:23.772 « 2 00 00  MQTT CONNECTED
+```
+
+
+字节数验算：2 + 6 + 1 + 1 + 2 + 9 + 19 + 18 + 9 + 10 = 77
+remaining = 77 - 2 = 75 = 0x4B
+
+### 6.2 4 个主题的 JSON
+
+| 主题                        | Payload                                               |
+| ------------------------- | ----------------------------------------------------- |
+| `gw/stm32gw/slave/1/data` | `{"id":1,"regs":[11,22,33,44],"ts":5308}`             |
+| `gw/stm32gw/slave/2/data` | `{"id":2,"regs":[111,222,333,444],"ts":6379}`         |
+| `gw/stm32gw/slave/3/data` | `{"id":3,"regs":[1111,2222,3333,4444],"ts":7461}`     |
+| `gw/stm32gw/slave/4/data` | `{"id":4,"regs":[11111,22222,33333,44444],"ts":4235}` |
+
+**注意 `slave/4` 的 ts 比 `slave/1` 小 —— 这是采集顺序（S1→S2→S3→S4）和发送时刻错拍导致的，不是 bug。**
+
+### 6.3 遗嘱
+
+| 时刻           | 来源                   |
+| ------------ | -------------------- |
+| 18:42:27.506 | 上电后订阅收到的 retained 消息 |
+| 18:44:10.427 | 断电 103 秒后 broker 代发  |
+
+**103 秒 ≈ 断电时刻偏移 + keepalive 60 × 1.5 = 90 秒**
+
+### 6.4 改造前后对比
+
+见第 4 节的对比表（CPU 51%→<1%，一轮 16s→4.1s，`sent=` 抖动→稳定）。
+
+### 6.5 其他
+
+| 项                   | 数值         |
+| ------------------- | ---------- |
+| 环形缓冲                | 512 字节     |
+| DMA 单帧缓冲            | 64 字节      |
+| 4 条 publish 总耗时     | 约 100ms    |
+| `TaskWifi` 栈水位      | 420/640    |
+| `TaskHeartbeat` 栈水位 | 55/192（隐患） |
+
+## 7. 卡住记录
+
+| 现象                                 | 怀疑         | 实际原因                                         | 怎么修                      |
+| ---------------------------------- | ---------- | -------------------------------------------- | ------------------------ |
+| **`sent=0`，`CIPSTATUS: STATUS:2`** | 报文错        | **`mqtt_connect` 调用被删了**，TCP 从没建立            | 补回 connect               |
+| **`sent=3/0/2/4` 抖动**              | 网络抖        | **`>` 被高优先级任务抢占有丢**                          | 改 DMA + 环形缓冲             |
+| **一轮 16 秒**                        | —          | **`SEND OK` 到了但循环不退出，等满 3 秒**                | 收到就 `break`              |
+| **`at_ring_flush` 位置错**            | —          | **三个 wait 函数开头都 flush，把回应清了**                | 只在 `esp_at_cmd` 开头 flush |
+| **MQTTX 只收到 3 条**                  | STM32 丢了一条 | **MQTTX 客户端丢，`mosquitto_sub` 收到 4 条**        | 用命令行客户端验证                |
+| **刷录后必须手动重启 ESP8266**              | —          | **ESP8266 卡在 `CIPSEND` 等数据，`AT+RST` 被当数据吃掉** | 先喂 64 字节垃圾再 `AT+RST`     |
+
+## 8. 关键认知：抢占导致的串口丢字节
+
+**现象**：`pub Sx fail=3`，每 3 秒一次，正好是 `at_wait_char('>', 3000)` 的超时。
+
+**推理**：
+
+1. `TaskWifi` 优先级 16，最低
+2. `TaskPoll`(26)、`TaskProcess`(35) 都能抢占它
+3. F411 的 USART1 **没有 FIFO，只有 1 字节接收寄存器**
+4. `HAL_UART_Receive` 轮询期间被抢占，`>` 到达时没人读，被下一个字节覆盖
+
+**验证**：把 `TaskWifi` 优先级临时提到 `osPriorityHigh`(40)，5 分钟不再 fail。**坐实。**
+
+**结论**：**RTOS 里用 `HAL_UART_Receive` 轮询收串口，天生不可靠。必须用中断/DMA 接收。**
+
+## 9. 已知隐患（留给 M16）
+
+| 隐患                | 后果                                       | 何时处理        |
+| ----------------- | ---------------------------------------- | ----------- |
+| **没有 PINGREQ 心跳** | 数据停发超过 90 秒，broker 踢连接                   | M16         |
+| **没有重连机制**        | TCP 断了之后 `mqtt_ready` 还是 1，一直空转发失败       | M16         |
+| **`HB=55/192`**   | `TaskHeartbeat` 栈余量 28.6%，贴 50 字门槛       | M16 调到 256  |
+| **重复发送**          | MQTT 4.1 秒一轮 vs Modbus 4.24 秒一轮，同一批数据会重发 | M16 用 ts 去重 |
+| **没有断网缓存**        | WiFi 断了数据全丢                              | M16（本卡核心）   |
+
+## 10. 代码位置 / 下一步
+
+```
+Core/Inc/mqtt.h      mqtt_build_connect / mqtt_connect 加 will 双参数
+Core/Inc/esp8266.h   三个 at_ring_* 声明
+
+Core/Src/mqtt.c      Will 字段拼接（flags 0xE6 + 两段载荷插入）
+                     SEND OK 提前退出（16s → 4.1s）
+Core/Src/esp8266.c   USART1 环形缓冲（512B, SPSC 无锁）
+                     at_wait_char / at_wait_str / at_recv_bytes / esp_at_cmd 改从缓冲读
+Core/Src/main.c      HAL_UARTEx_RxEventCallback 加 USART1 分支
+Core/Src/freertos.c  g_gw[] 快照 + TaskProcess 更新 + TaskWifi 发送循环
+                     at_ring_start() + 喂垃圾字节 + AT+RST
+
+gateway.ioc          USART1_RX → DMA2_Stream2, NORMAL
+```
+
+## 11. 下一步（M16）
+
+- PINGREQ 心跳（keepalive 周期内至少发一次）
+- 断网缓存（环形队列存待发数据）
+- 重连后补传
+- 用 ts 去重
+- `TaskHeartbeat` 栈调到 256
