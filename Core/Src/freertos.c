@@ -35,6 +35,7 @@
 #include "string.h"
 #include "mqtt.h"
 #include "usart.h"
+#include "gw_cache.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -58,16 +59,6 @@ extern uint32_t	tim_tick_cnt;
 /* USER CODE BEGIN Variables */
 #define GW_SLAVE_NUM   4
 
-typedef struct {
-    uint16_t regs[4];
-    uint8_t  reg_count;
-    uint8_t  is_exception;
-    uint8_t  valid;        /* 1 = 数据就绪。必须最后写 */
-    uint32_t ts;
-} gw_snapshot_t;
-
-static gw_snapshot_t g_gw[GW_SLAVE_NUM];
-
 #define DEVICE_ID   "stm32gw"
 
 osThreadId_t TaskWifiHandle;
@@ -76,6 +67,9 @@ const osThreadAttr_t TaskWifi_attributes = {
   .stack_size = 640 * 4,          /* 512 字 = 2048 字节  + json[96]*/
   .priority = (osPriority_t) osPriorityBelowNormal,   /* 7，比 Heartbeat(8) 还低 */
 };
+
+static uint32_t g_seq = 0;
+
 /* USER CODE END Variables */
 /* Definitions for TaskPoll */
 osThreadId_t TaskPollHandle;
@@ -141,7 +135,7 @@ unsigned long getRunTimeCounterValue(void)
   */
 void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN Init */
-
+	gw_cache_init();
   /* USER CODE END Init */
 
   /* USER CODE BEGIN RTOS_MUTEX */
@@ -222,11 +216,12 @@ void StartTaskHeartbeat(void *argument)
 		
 		if((i % 10) == 0)
 		{
-			printf("STACK: Poll=%u Process=%u HB=%u WIFI=%u\r\n",
+			printf("STACK: Poll=%u Process=%u HB=%u WIFI=%u CACHE=%u DROP=%lu\r\n",
 				(unsigned)uxTaskGetStackHighWaterMark((TaskHandle_t)TaskPollHandle),
 				(unsigned)uxTaskGetStackHighWaterMark((TaskHandle_t)TaskProcessHandle),
 				(unsigned)uxTaskGetStackHighWaterMark(NULL),
-				(unsigned)uxTaskGetStackHighWaterMark((TaskHandle_t)TaskWifiHandle));
+				(unsigned)uxTaskGetStackHighWaterMark((TaskHandle_t)TaskWifiHandle), 
+					gw_cache_count(), (unsigned long)gw_cache_drop_count());
 		}
 		if((i % 60 ) == 0)
 		{
@@ -265,22 +260,29 @@ for(;;)
 {
     if(osMessageQueueGet(frameQueueHandle, &f, NULL, osWaitForever) == osOK)
     {
-		/* ===== M15: 更新快照 ===== */
-		uint8_t sidx = (uint8_t)(f.slave_addr - 1);
-		if (sidx < GW_SLAVE_NUM)
-		{
-			g_gw[sidx].regs[0] = f.regs[0];
-			g_gw[sidx].regs[1] = f.regs[1];
-			g_gw[sidx].regs[2] = f.regs[2];
-			g_gw[sidx].regs[3] = f.regs[3];
-			g_gw[sidx].reg_count    = f.reg_count;
-			g_gw[sidx].is_exception = f.is_exception;
-			g_gw[sidx].ts           = f.timestamp;
-			g_gw[sidx].valid        = 1;      /* ← 最后写，作为就绪标志 */
-		}
-		/* ===== 快照更新结束 ===== */
+        /* ===== M16: 入队缓存 ===== */
+        if (!f.is_exception && f.slave_addr >= 1 && f.slave_addr <= 4)
+        {
+            gw_cache_entry_t ce;
+            memset(&ce, 0, sizeof(ce));
+            ce.slave_id  = f.slave_addr;
+            ce.reg_count = f.reg_count;
+            ce.regs[0]   = f.regs[0];
+            ce.regs[1]   = f.regs[1];
+            ce.regs[2]   = f.regs[2];
+            ce.regs[3]   = f.regs[3];
+            ce.ts        = f.timestamp;
+            ce.seq       = ++g_seq;
 
-        // 计算延迟
+            if (gw_cache_push(&ce) == 0)
+            {
+                printf("CACHE FULL drop=%lu\r\n",
+                       (unsigned long)gw_cache_drop_count());
+            }
+        }
+
+        /*===== M16 END===== */
+
         uint32_t now = HAL_GetTick();
         uint32_t lat = now - f.timestamp;
 
@@ -321,6 +323,119 @@ for(;;)
 
 /* Private application code --------------------------------------------------*/
 /* USER CODE BEGIN Application */
+static mqtt_result_t send_one(const gw_cache_entry_t *ce)
+{
+	char topic[48];
+	char json[112];
+	int n;
+	
+	snprintf(topic, sizeof(topic), "gw/%s/slave/%u/data",
+	         DEVICE_ID, (unsigned)ce->slave_id);
+
+	n = snprintf(json, sizeof(json),
+	             "{\"id\":%u,\"seq\":%lu,\"regs\":[%u,%u,%u,%u],\"ts\":%lu}",
+	             (unsigned)ce->slave_id,
+	             (unsigned long)ce->seq,
+	             (unsigned)ce->regs[0], (unsigned)ce->regs[1],
+	             (unsigned)ce->regs[2], (unsigned)ce->regs[3],
+	             (unsigned long)ce->ts);
+
+	if (n <= 0 || n >= (int)sizeof(json))
+	{
+		printf("json trunc n=%d\r\n", n);
+		return MQTT_ERR_SEND;
+	}
+
+	return mqtt_publish(topic, json);
+}
+
+/* 硬复位 ESP8266：拉低 200ms 再拉高 */
+static void esp_hard_reset(void)
+{
+	HAL_GPIO_WritePin(ESP_RST_GPIO_Port, ESP_RST_Pin, GPIO_PIN_RESET);
+	osDelay(200);
+	HAL_GPIO_WritePin(ESP_RST_GPIO_Port, ESP_RST_Pin, GPIO_PIN_SET);
+	osDelay(5000);
+	at_ring_flush();
+}
+
+static mqtt_result_t reconnect_all(void)
+{
+	static uint8_t fail_cnt = 0;
+	uint8_t i;
+	char cmd[128];
+	mqtt_result_t rc;
+
+	fail_cnt++;
+	printf("reconnect try #%u\r\n", (unsigned)fail_cnt);
+
+	/* 连续失败 ≥2 次 → GPIO 硬复位 */
+	if (fail_cnt >= 2)
+	{
+		printf("ESP8266 hard reset (GPIO)\r\n");
+		esp_hard_reset();
+
+		fail_cnt = 0;
+
+		/* AT 探活 */
+		for (i = 0; i < 5; i++)
+		{
+			if (esp_at_cmd("AT", 2000) == AT_OK)
+				break;
+			osDelay(1500);
+		}
+		printf("AT alive after reset (try %u)\r\n", (unsigned)(i + 1));
+
+		if (i == 5)
+		{
+			printf("AT dead after GPIO reset, rx_total=%lu\r\n",
+			       (unsigned long)at_ring_total_bytes());
+			return MQTT_ERR_TCP;
+		}
+
+		/* 显式重连 WiFi，重试 2 次 */
+		esp_at_cmd("AT+CWMODE=1", 3000);
+		snprintf(cmd, sizeof(cmd), "AT+CWJAP=\"%s\",\"%s\"", WIFI_SSID, WIFI_PASS);
+
+		for (i = 0; i < 2; i++)
+		{
+			printf("CWJAP try %u...\r\n", (unsigned)(i + 1));
+			if (esp_at_cmd(cmd, 25000) == AT_OK)
+			{
+				printf("CWJAP OK\r\n");
+				break;
+			}
+			printf("CWJAP fail\r\n");
+			osDelay(2000);
+		}
+
+		/* 打印实际 IP */
+		if (esp_at_cmd("AT+CIFSR", 3000) == AT_OK)
+			printf("CIFSR: %s\r\n", esp_get_rx_buf());
+
+		osDelay(1000);
+	}
+	else
+	{
+		/* 第一次失败：只软重连 */
+		esp_at_cmd("AT+CIPCLOSE", 1000);
+		at_ring_flush();
+	}
+
+	/* 试重连 TCP + MQTT，失败时打印错误码 */
+	rc = mqtt_connect("134.175.137.69", 1883,
+	                  "stm32gw", "stm32gw", "12345678",
+	                  "gw/stm32gw/status", "{\"online\":false}");
+	if (rc == MQTT_OK)
+	{
+		fail_cnt = 0;
+		return MQTT_OK;
+	}
+
+	printf("mqtt_connect fail=%d\r\n", (int)rc);
+	return MQTT_ERR_TCP;
+}
+
 void StartTaskWifi(void *argument)
 {
   /* USER CODE BEGIN StartTaskWifi */
@@ -329,24 +444,33 @@ void StartTaskWifi(void *argument)
 	uint8_t retry;
 	uint8_t ip_retry;
 	uint8_t mqtt_ready = 0;
-	uint8_t flush[64];
 	
 	at_ring_start(); 
 	
-	memset(flush, '\r', sizeof(flush));
-	HAL_UART_Transmit(&huart1, flush, sizeof(flush), 1000);
-	osDelay(500); /* 让它消化掉，回 SEND OK 或超时 */
+	/* ① 喂更多垃圾字节，把可能卡在 CIPSEND 等待的 ESP8266 挤出来 */
+	{
+		uint8_t flush[256];                    /* 64 → 256 */
+		memset(flush, '\r', sizeof(flush));
+		HAL_UART_Transmit(&huart1, flush, sizeof(flush), 2000);
+		osDelay(1500);                         /* 500 → 1500，给它时间消化 */
+	}
 	
+	/* ② 复位 ESP8266 */
 	HAL_UART_Transmit(&huart1, (uint8_t *)"AT+RST\r\n", 8, 1000);
-	osDelay(3000);    /* 等 ESP8266 启动（重要！） */
+	osDelay(5000);
 	
+	/* ③ 清掉启动日志（74880 波特率在 115200 下收到的乱码） */
+	at_ring_flush();
+	
+	/* ④ 探活：5 次，间隔 1.5 秒 */
 	for(retry = 0; retry < 3; retry++)
 	{
 		r = esp_at_cmd("AT", 2000);
 		if(r == AT_OK)
 			break;
-		osDelay(1000);
+		osDelay(1500);
 	}
+	
 	if(r != AT_OK)
 	{
 		printf("ESP8266 NO RESPONSE, r=%d\r\n", r);
@@ -404,55 +528,48 @@ void StartTaskWifi(void *argument)
 	
 	for(;;)
 	{
-		if(!mqtt_ready)
+		/* ===== 离线模式：每 10 秒重连 ===== */
+		if (!mqtt_ready)
 		{
-			osDelay(5000);
+			printf("offline cache=%u drop=%lu\r\n",
+			       gw_cache_count(), (unsigned long)gw_cache_drop_count());
+
+			if (reconnect_all() == MQTT_OK)
+			{
+				printf("MQTT reconnected\r\n");
+				mqtt_ready = 1;
+			}
+			else
+			{
+				osDelay(10000);
+			}
 			continue;
 		}
-				
-		uint8_t sent = 0;
 
-		for (uint8_t i = 0; i < GW_SLAVE_NUM; i++)
+		/* ===== 在线模式：有缓存就补传 ===== */
+		gw_cache_entry_t ce;
+		if (gw_cache_peek(&ce))
 		{
-			if (!g_gw[i].valid)
-				continue;
-	
-			if (g_gw[i].is_exception)
+			mqtt_result_t rc = send_one(&ce);
+			if (send_one(&ce) == MQTT_OK)
 			{
-				printf("S%u exception, skip\r\n", i + 1);
-				continue;
+				gw_cache_pop();          /* ← 成功才出队 */
+				continue;                /* 立刻发下一条，不 delay */
 			}
-	
-			char topic[48];
-			char json[96];
-			int n;
-	
-			snprintf(topic, sizeof(topic), "gw/%s/slave/%u/data", DEVICE_ID, i + 1);
-	
-			n = snprintf(json, sizeof(json),
-						"{\"id\":%u,\"regs\":[%u,%u,%u,%u],\"ts\":%lu}",
-						(unsigned)(i + 1),
-						(unsigned)g_gw[i].regs[0],
-						(unsigned)g_gw[i].regs[1],
-						(unsigned)g_gw[i].regs[2],
-						(unsigned)g_gw[i].regs[3],
-						(unsigned long)g_gw[i].ts);
-	
-			if (n <= 0 || n >= (int)sizeof(json))
-			{
-				printf("json build fail n=%d\r\n", n);
-				continue;
-			}
-	
-			mqtt_result_t pr = mqtt_publish(topic, json);
-			if (pr == MQTT_OK)
-				sent++;
 			else
-				printf("pub S%u fail=%d\r\n", i + 1, pr);
+			{
+				printf("send fail=%d cache=%u\r\n", (int)rc, gw_cache_count());
+				if (esp_at_cmd("AT+CIPSTATUS", 2000) == AT_OK)
+					printf("CIPSTATUS: %s\r\n", esp_get_rx_buf());
+				
+				mqtt_ready = 0;
+				osDelay(1000);
+				continue;
+			}
 		}
-	
-		printf("MQTT round done, sent=%u\r\n", sent);
-		osDelay(4000);
+
+		/* 缓存空，100ms 一查 */
+		osDelay(100);
 	}
 	/* USER CODE END StartTaskWifi */
 }

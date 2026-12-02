@@ -17,6 +17,7 @@ static volatile uint32_t at_ring_overflow = 0;  /* 溢出计数，调试用 */
 
 /* 供外部（usart.c 的回调）调用 */
 void at_ring_start(void);      /* 启动 DMA 接收，上电调一次 */
+static volatile uint32_t at_ring_total = 0;   /* 累计收到的字节数（诊断用） */
 
 void  at_ring_flush(void)
 {
@@ -194,6 +195,7 @@ void at_ring_start(void)
 /* 2. 中断里调用：把 DMA 收到的 Size 字节搬进环形缓冲 */
 void at_ring_push(const uint8_t *data, uint16_t size)
 {
+	at_ring_total += size;
 	for(uint16_t i = 0;i < size; i++)
 	{
 		uint16_t next = (uint16_t)((at_ring_head + 1) % AT_RING_SIZE);
@@ -225,4 +227,9 @@ void at_ring_on_idle(uint16_t size)
 {
 	at_ring_push(at_dma_buf, size);
 	HAL_UARTEx_ReceiveToIdle_DMA(&huart1, at_dma_buf, sizeof(at_dma_buf));
+}
+
+uint32_t at_ring_total_bytes(void)
+{
+	return at_ring_total;
 }

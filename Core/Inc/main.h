@@ -66,6 +66,8 @@ void mb_poll(void);
 /* Private defines -----------------------------------------------------------*/
 #define LED_Pin GPIO_PIN_13
 #define LED_GPIO_Port GPIOC
+#define ESP_RST_Pin GPIO_PIN_0
+#define ESP_RST_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 

@@ -38,5 +38,6 @@ void at_ring_push(const uint8_t *data, uint16_t size);
 uint8_t at_ring_get(uint8_t *out);
 void at_ring_on_idle(uint16_t size);
 void  at_ring_flush(void);
+uint32_t at_ring_total_bytes(void);
 
 #endif
