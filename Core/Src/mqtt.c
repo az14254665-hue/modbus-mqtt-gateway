@@ -120,37 +120,42 @@ mqtt_result_t mqtt_connect(const char *host, uint16_t port,
 						  const char *user, const char *pass,
 						  const char *will_topic, const char *will_payload)
 {
-	/* === ① 清空残留 === */
+	/* === ⓪ 清掉上一次可能残留的 TCP（关键！）=== */
+	esp_at_cmd("AT+CIPCLOSE", 1000);
 	at_ring_flush();
-	
+
 	char cmd[128];
 	uint8_t pkt[256];
 	uint16_t len;
-	
-	/* === ② TCP 连接 === */
-	snprintf(cmd, sizeof(cmd),  "AT+CIPSTART=\"TCP\",\"%s\",%u", host, port);
-	if(esp_at_cmd(cmd, 10000) != AT_OK)
-		return MQTT_ERR_TCP;
-	
-	/* === ③ 拼 CONNECT === */
-	len = mqtt_build_connect(pkt, client_id, user, pass, will_topic, will_payload);
-	if(len == 0)
-		return MQTT_ERR_SEND;
-	
-	#if MQTT_DEBUG
-	printf("CONN len=%u: ", len);
-	for (uint16_t k = 0; k < len; k++)
-		printf("%02X ", pkt[k]);
-	printf("\r\n");
-	#endif
-	
-	/* === ④ CIPSEND， 等'>' === */
-	at_ring_flush();
 
+	/* === ① TCP 连接 === */
+	snprintf(cmd, sizeof(cmd),  "AT+CIPSTART=\"TCP\",\"%s\",%u", host, port);
+	if (esp_at_cmd(cmd, 10000) != AT_OK)
+	{
+		esp_at_cmd("AT+CIPCLOSE", 1000);      /* ← 失败也清 */
+		at_ring_flush();
+		return MQTT_ERR_TCP;
+	}
+
+	/* === ② 拼 CONNECT === */
+	len = mqtt_build_connect(pkt, client_id, user, pass, will_topic, will_payload);
+	if (len == 0)
+	{
+		esp_at_cmd("AT+CIPCLOSE", 1000);      /* ← 失败也清 */
+		at_ring_flush();
+		return MQTT_ERR_SEND;
+	}
+
+	/* === ③ CIPSEND，等 '>' === */
+	at_ring_flush();
 	snprintf(cmd, sizeof(cmd), "AT+CIPSEND=%u\r\n", len);
 	HAL_UART_Transmit(&huart1, (uint8_t *)cmd, strlen(cmd), 1000);
-	if(!at_wait_char('>', 3000))
+	if (!at_wait_char('>', 3000))
+	{
+		esp_at_cmd("AT+CIPCLOSE", 1000);      /* ← 关键：清掉孤儿连接 */
+		at_ring_flush();
 		return MQTT_ERR_SEND;
+	}
 	
 	/* === ⑤ 发报文 === */
 	HAL_UART_Transmit(&huart1, pkt, len, 1000);
@@ -284,11 +289,16 @@ mqtt_result_t mqtt_publish(const char *topic, const char *payload)
 	
 	/* ② CIPSEND */
 	at_ring_flush();
-	
+
 	snprintf(cmd, sizeof(cmd), "AT+CIPSEND=%u\r\n", len);
 	HAL_UART_Transmit(&huart1, (uint8_t *)cmd, strlen(cmd), 1000);
 	if(!at_wait_char('>', 3000))
+	{
+		printf("PUB: no '>' (len=%u)\r\n", (unsigned)len);
+		esp_at_cmd("AT+CIPCLOSE", 1000);      /* ← 关掉，别留孤儿 */
+		at_ring_flush();
 		return MQTT_ERR_SEND;
+	}
 	
 	/* ③ 发报文 */
 	HAL_UART_Transmit(&huart1, pkt, len, 1000);
@@ -327,6 +337,9 @@ mqtt_result_t mqtt_publish(const char *topic, const char *payload)
 		if(memcmp(&rxbuf[k], "SEND OK", 7) == 0)
 			return MQTT_OK;
 	}
-	
+
+	printf("PUB: no SEND OK, rx=%u\r\n", (unsigned)rx_idx);
+	esp_at_cmd("AT+CIPCLOSE", 1000);          /* ← 同样关掉 */
+	at_ring_flush();
 	return MQTT_ERR_SEND;
 }

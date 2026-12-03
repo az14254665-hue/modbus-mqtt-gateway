@@ -388,11 +388,15 @@ static mqtt_result_t reconnect_all(void)
 
 		if (i == 5)
 		{
-			printf("AT dead after GPIO reset, rx_total=%lu\r\n",
+			printf("AT dead after GPIO reset, rx_total=%lu (still try CWJAP)\r\n",
 			       (unsigned long)at_ring_total_bytes());
-			return MQTT_ERR_TCP;
+			at_ring_flush();
 		}
-
+		else
+		{
+			printf("AT alive after reset (try %u)\r\n", (unsigned)(i + 1));
+		}
+		
 		/* 显式重连 WiFi，重试 2 次 */
 		esp_at_cmd("AT+CWMODE=1", 3000);
 		snprintf(cmd, sizeof(cmd), "AT+CWJAP=\"%s\",\"%s\"", WIFI_SSID, WIFI_PASS);
@@ -406,6 +410,8 @@ static mqtt_result_t reconnect_all(void)
 				break;
 			}
 			printf("CWJAP fail\r\n");
+			esp_at_cmd("AT+CWQAP", 2000);    /* ← 清掉旧配置再试 */
+			at_ring_flush();
 			osDelay(2000);
 		}
 
@@ -551,7 +557,7 @@ void StartTaskWifi(void *argument)
 		if (gw_cache_peek(&ce))
 		{
 			mqtt_result_t rc = send_one(&ce);
-			if (send_one(&ce) == MQTT_OK)
+			if (rc == MQTT_OK)
 			{
 				gw_cache_pop();          /* ← 成功才出队 */
 				continue;                /* 立刻发下一条，不 delay */
