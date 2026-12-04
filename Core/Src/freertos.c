@@ -384,8 +384,7 @@ static mqtt_result_t reconnect_all(void)
 				break;
 			osDelay(1500);
 		}
-		printf("AT alive after reset (try %u)\r\n", (unsigned)(i + 1));
-
+		
 		if (i == 5)
 		{
 			printf("AT dead after GPIO reset, rx_total=%lu (still try CWJAP)\r\n",

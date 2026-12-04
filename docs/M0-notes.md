@@ -1484,7 +1484,6 @@ typedef struct {
 18:58:23.772 « 2 00 00  MQTT CONNECTED
 ```
 
-
 字节数验算：2 + 6 + 1 + 1 + 2 + 9 + 19 + 18 + 9 + 10 = 77
 remaining = 77 - 2 = 75 = 0x4B
 
@@ -1582,3 +1581,334 @@ gateway.ioc          USART1_RX → DMA2_Stream2, NORMAL
 - 重连后补传
 - 用 ts 去重
 - `TaskHeartbeat` 栈调到 256
+
+# M16记录 · 断网缓存 + 重连补传
+
+## 1. 目标
+
+1. **断网时数据不丢（存本地）**
+2. **重连后补传**
+3. **不许静默丢数据（要有计数）**
+
+## 2. 宏观设计
+
+```
+TaskPoll 采样 → frameQueue → TaskProcess
+                              └─ 入队缓存（带 seq）
+
+TaskWifi 循环：
+  if (!mqtt_ready) → reconnect_all() → 每 10 秒
+  else if (peek 有数据) → send_one() → 成功 pop / 失败留队
+  else → osDelay(100)
+```
+
+**关键句：`tail` 只在发送成功时前进，天然实现“失败留队”，不需要额外标志位。**
+
+## 3. 三个偏离手册的决定
+
+| 手册                        | 你的做法                      | 理由                           |
+| ------------------------- | ------------------------- | ---------------------------- |
+| **200 条 × 32 字节 = 6.4KB** | **200 条 × 20 字节 = 4KB**   | **存原始数据不存 JSON 字符串，省 2.4KB** |
+| **“检测 WiFi 断开”**          | **靠 `mqtt_publish` 返回值**  | **不额外发 AT 查状态，省一次往返**        |
+| **“已发序号”**                | **内存里的 `g_seq`，M17 再持久化** | **M16 先保证功能，掉电续传是 M17**      |
+
+## 4. 缓存模块（SPSC 无锁）
+
+```
+typedef struct {
+    uint8_t  slave_id;
+    uint8_t  reg_count;
+    uint8_t  is_exception;
+    uint8_t  pad;
+    uint16_t regs[4];
+    uint32_t ts;
+    uint32_t seq;          /* 全局递增序号 */
+} gw_cache_entry_t;
+```
+
+- **为什么不需要锁：`head` 只在 TaskProcess 写，`tail` 主要在 TaskWifi 写**
+- **唯一双写点：环满时 `push` 推 `tail`（丢最老），这里用 `taskENTER_CRITICAL()`**
+- **先写 `s_buf[s_head]` 再推进 `s_head`，读者看到 head 前进时数据已就绪**
+
+## 5. 补传逻辑
+
+```
+static mqtt_result_t send_one(const gw_cache_entry_t *ce)
+{
+char topic[48];
+char json[112];
+int n;
+
+snprintf(topic, sizeof(topic), "gw/%s/slave/%u/data",
+         DEVICE_ID, (unsigned)ce->slave_id);
+
+n = snprintf(json, sizeof(json),
+             "{\"id\":%u,\"seq\":%lu,\"regs\":[%u,%u,%u,%u],\"ts\":%lu}",
+             (unsigned)ce->slave_id,
+             (unsigned long)ce->seq,
+             (unsigned)ce->regs[0], (unsigned)ce->regs[1],
+             (unsigned)ce->regs[2], (unsigned)ce->regs[3],
+             (unsigned long)ce->ts);
+
+if (n <= 0 || n >= (int)sizeof(json))
+{
+printf("json trunc n=%d\r\n", n);
+return MQTT_ERR_SEND;
+}
+
+return mqtt_publish(topic, json);
+}
+```
+
+**关键句：**
+
+> **`peek` 不出队，`mqtt_publish` 成功后才 `pop`。失败时 `tail` 不动，数据自动留在队里。**
+
+**补传速度数据：82 条 5 秒补完（20:22:17 → 20:22:22）。**
+
+## 6. 分级重连
+
+```
+static mqtt_result_t reconnect_all(void)
+{
+static uint8_t fail_cnt = 0;
+uint8_t i;
+char cmd[128];
+mqtt_result_t rc;
+
+fail_cnt++;
+printf("reconnect try #%u\r\n", (unsigned)fail_cnt);
+
+/* 连续失败 ≥2 次 → GPIO 硬复位 */
+if (fail_cnt >= 2)
+{
+printf("ESP8266 hard reset (GPIO)\r\n");
+esp_hard_reset();
+
+fail_cnt = 0;
+
+/* AT 探活 */
+for (i = 0; i < 5; i++)
+{
+if (esp_at_cmd("AT", 2000) == AT_OK)
+break;
+osDelay(1500);
+}
+
+if (i == 5)
+{
+printf("AT dead after GPIO reset, rx_total=%lu (still try CWJAP)\r\n",
+       (unsigned long)at_ring_total_bytes());
+at_ring_flush();
+}
+else
+{
+printf("AT alive after reset (try %u)\r\n", (unsigned)(i + 1));
+}
+
+/* 显式重连 WiFi，重试 2 次 */
+esp_at_cmd("AT+CWMODE=1", 3000);
+snprintf(cmd, sizeof(cmd), "AT+CWJAP=\"%s\",\"%s\"", WIFI_SSID, WIFI_PASS);
+
+for (i = 0; i < 2; i++)
+{
+printf("CWJAP try %u...\r\n", (unsigned)(i + 1));
+if (esp_at_cmd(cmd, 25000) == AT_OK)
+{
+printf("CWJAP OK\r\n");
+break;
+}
+printf("CWJAP fail\r\n");
+esp_at_cmd("AT+CWQAP", 2000);    /* ← 清掉旧配置再试 */
+at_ring_flush();
+osDelay(2000);
+}
+
+/* 打印实际 IP */
+if (esp_at_cmd("AT+CIFSR", 3000) == AT_OK)
+printf("CIFSR: %s\r\n", esp_get_rx_buf());
+
+osDelay(1000);
+}
+else
+{
+/* 第一次失败：只软重连 */
+esp_at_cmd("AT+CIPCLOSE", 1000);
+at_ring_flush();
+}
+
+/* 试重连 TCP + MQTT，失败时打印错误码 */
+rc = mqtt_connect("134.175.137.69", 1883,
+                  "stm32gw", "stm32gw", "12345678",
+                  "gw/stm32gw/status", "{\"online\":false}");
+if (rc == MQTT_OK)
+{
+fail_cnt = 0;
+return MQTT_OK;
+}
+
+printf("mqtt_connect fail=%d\r\n", (int)rc);
+return MQTT_ERR_TCP;
+}
+```
+
+
+
+```
+第 1 次失败 → 软重连（CIPCLOSE + mqtt_connect）
+第 2 次失败 → 硬复位（GPIO 拉低 RST + 探活 + CWJAP + mqtt_connect）
+```
+
+**为什么分级：软重连不解散 ESP8266 状态，成功了最快；硬复位是最后手段。**
+
+## 7. 实测数据
+
+| 项                 | 数值                            |
+| ----------------- | ----------------------------- |
+| **断网时长**          | **81 秒（20:20:42 → 20:22:03）** |
+| **缓存峰值**          | **82 条**                      |
+| **补传耗时**          | **约 5 秒**                     |
+| **`DROP`**        | **0**                         |
+| **`seq` 连续性**     | **无 GAP**                     |
+| **每条 `seq` 出现次数** | **1 次（修复后）**                  |
+| **缓存容量**          | **200 条 / 4KB**               |
+| **正常运行时 `CACHE`** | **0-1**                       |
+
+- **断网瞬间（`PUB: no '>'` → `send fail` → `CIPSTATUS: STATUS:5`）**
+```
+20:20:34.832 « MQTT CONNECTED
+20:20:36.885 « hello 20 STACK: Poll=461 Process=440 HB=53 WIFI=364 CACHE=0 DROP=0
+20:20:41.891 « STACK: Poll=461 Process=440 HB=53 WIFI=364 CACHE=2 DROP=0
+20:20:42.785 « PUB: no '>' (len=88)
+20:20:45.135 « S1: r0=11 r1=22 r2=33 r3=44  [18213]
+20:20:45.793 « PUB: no '>' (len=88)
+20:20:45.801 « send fail=3 cache=6
+20:20:45.817 « CIPSTATUS: AT+CIPSTATUS STATUS:5  OK
+20:20:46.812 « offline cache=7 drop=0 reconnect try #1
+20:20:46.841 « mqtt_connect fail=2
+20:20:51.909 « STACK: Poll=461 Process=440 HB=53 WIFI=356 CACHE=12 DROP=0
+20:20:56.841 « offline cache=16 drop=0 reconnect try #2 ESP8266 hard reset (GPIO)
+20:21:02.051 « AT alive after reset (try 1)
+20:21:02.061 « CWJAP try 1...
+20:21:17.217 « CWJAP fail
+20:21:19.223 « CWJAP try 2...
+20:21:34.376 « CWJAP fail
+20:21:36.391 « CIFSR: AT+CIFSR +CIFSR:STAIP,"0.0.0.0" +CIFSR:S+CIFSR:STAIP,"0.0.0.0" +CIFSR:STAMAC,"f0:24:f9:d6:4b:08"  OK
+20:21:37.423 « mqtt_connect fail=2
+```
+**这一段展示了：**
+- `PUB: no '>' (len=88)`：`AT+CIPSEND` 没有得到 `>`，说明 TCP 已经断开
+- `CIPSTATUS: STATUS:5`：ESP8266 报告“未连接”
+- `offline cache=7`：进入离线模式，开始缓存
+- `CWJAP fail` 和 `CIFSR` 返回 `0.0.0.0`：热点还没有恢复
+- **重连成功（`CWJAP OK` → `MQTT reconnected` → `CACHE` 递减到 0）**
+
+```
+20:21:47.424 « offline cache=63 drop=0 reconnect try #1
+20:21:47.456 « mqtt_connect fail=2
+20:21:57.453 « offline cache=73 drop=0 reconnect try #2 ESP8266 hard reset (GPIO)
+20:22:02.663 « AT alive after reset (try 1)
+20:22:02.672 « CWJAP try 1...
+20:22:03.814 « CWJAP OK
+20:22:03.826 « CIFSR: AT+CIFSR +CIFSR:STAIP,"10.183.26.54" +CI+CIFSR:STAIP,"10.183.26.54" +CIFSR:STAMAC,"f0:24:f9:d6:4b:08"  OK
+20:22:05.082 « hello 196 STACK: Poll=461 Process=440 HB=53 WIFI=356 CACHE=82 DROP=0
+20:22:14.262 « MQTT reconnected
+20:22:17.103 « hello 220 STACK: Poll=461 Process=440 HB=53 WIFI=356 CACHE=35 DROP=0
+20:22:22.112 « hello 232 STACK: Poll=461 Process=440 HB=53 WIFI=356 CACHE=0 DROP=0
+```
+
+**这一段展示了：**
+
+- `CWJAP OK`：WiFi 重新连接成功
+- `CIFSR: STAIP,"10.183.26.54"`：获取到有效 IP
+- `MQTT reconnected`：MQTT 重新连接成功
+- `CACHE=82 → 35 → 0`：补传正在进行并逐步清零（5 秒内完成）
+### 关键时间点
+
+| 时刻                      | 事件                           |
+| ----------------------- | ---------------------------- |
+| **20:20:42.785**        | **第一次 `PUB: no '>'`，断网被发现**  |
+| **20:20:45.801**        | **`send fail=3`，转入离线模式**     |
+| **20:20:56.841**        | **第 1 次硬复位**                 |
+| **20:21:17 / 20:21:34** | **两次 `CWJAP fail`（热点未恢复）**   |
+| **20:22:03.814**        | **`CWJAP OK`（热点恢复后第 1 次成功）** |
+| **20:22:14.262**        | **`MQTT reconnected`**       |
+| **20:22:22.112**        | **`CACHE=0`，补传完成**           |
+
+**断网时长：20:20:42 → 20:22:03，共 **81 秒**。
+
+**补传耗时：20:22:17 → 20:22:22，共 **5 秒**。**
+
+**缓存峰值：**`CACHE=82`（日志中出现的最大值）；`CACHE` 从 82 降到 0。
+
+## 8. 踩过的三个坑（**这节最重要**）
+
+### 坑 1：孤儿 TCP 连接占死 socket
+
+**现象：`send fail=3` 之后，`mqtt_connect` 永远 `fail=2`。**
+
+**根因：**
+
+- **`AT+CIPSTART` 成功，但 `AT+CIPSEND` 失败 → CONNECT 报文没发出去**
+- **`mqtt_connect` 返回失败，但**没关 TCP**
+- **服务器日志：`Client <unknown> has exceeded timeout`（90 秒后超时）**
+- **`CIPMUX=0` 单连接模式，一个孤儿 socket 占死唯一通道**
+
+**修：每个失败出口都 `AT+CIPCLOSE`。**
+
+**对比数据：修之前 8-18 秒就挂，修之后稳定跑 2 分 44 秒以上。**
+
+### 坑 2：充电宝小电流自动断电
+
+**现象：`ESP8266 NO RESPONSE, r=5`、`rx_total=0`、手动按 RST 没反应。**
+
+**根因：**
+
+- **ESP8266 断网后 WiFi 射频关闭，功耗从约 150mA 降到 20-70mA**
+- **低于充电宝阈值（50-100mA），60-120 秒后自动关断输出**
+- **模块完全没电 → 一个字节都不输出**
+
+**关键证据：`rx_total=0`（正常启动至少有 5-6KB 启动日志）。**
+
+**修：换插座上的手机充电器。** **这个坑最容易误判成“模块坏了”或“接线错”。**
+
+### 坑 3：`send_one` 被调用两次
+
+```
+mqtt_result_t rc = send_one(&ce);
+if (send_one(&ce) == MQTT_OK)     // ← 又发一次
+```
+
+**现象：broker 上每个 `seq` 都出现 2 次，且从 `seq=1` 就开始。**
+
+**根因：加了 `rc` 变量但 `if` 里没换成 `rc`，编译器不报错（`rc` 在 `else` 的 `printf` 里被用了）。**
+
+**修：`if (rc == MQTT_OK)`。**
+
+**教训：改这类“存返回值”的代码，改完必须逐行读一遍改动的行。**
+
+## 9. 已知隐患（留给 M17）
+
+| 隐患                           | 后果                 | M17 怎么处理               |
+| ---------------------------- | ------------------ | ---------------------- |
+| **缓存全在 RAM**                 | **掉电全丢**           | **Flash 存序号 + 缓存区**    |
+| **`SEND OK` 丢失会重发**          | **重复数据**           | **用 `seq` 去重（已有序号字段）** |
+| **没有 PINGREQ**               | **数据停发 90 秒后被踢**   | **定时发心跳**              |
+| **`TaskHeartbeat` 栈 55/192** | **28.6%，贴 50 字门槛** | **调到 256**             |
+| **`g_seq` 不持久化**             | **重启后从 1 开始**      | **Flash 存**            |
+
+## 10. 代码位置 / 下一步
+
+```
+Core/Inc/gw_cache.h      缓存结构 + 接口
+Core/Src/gw_cache.c      SPSC 环形队列（200 × 20B）
+Core/Src/freertos.c      TaskProcess 入队 + TaskWifi 主循环 + send_one + reconnect_all
+Core/Src/mqtt.c          mqtt_connect/mqtt_publish 失败出口加 CIPCLOSE
+gateway.ioc              PB0 → GPIO_Output（ESP_RST，初始 High）
+```
+
+**下一步（M17）：**
+
+- **Flash 存 `g_seq`（每 10 条写一次）**
+- **掉电续传**
+- **用 `seq` 去重**
