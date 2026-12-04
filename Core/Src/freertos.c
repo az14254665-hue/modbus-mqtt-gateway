@@ -36,6 +36,8 @@
 #include "mqtt.h"
 #include "usart.h"
 #include "gw_cache.h"
+#include "flash_seq.h"
+
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -135,6 +137,9 @@ unsigned long getRunTimeCounterValue(void)
   */
 void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN Init */
+	flash_seq_init();
+	g_seq = flash_seq_get_last();
+	
 	gw_cache_init();
   /* USER CODE END Init */
 
@@ -449,6 +454,8 @@ void StartTaskWifi(void *argument)
 	uint8_t retry;
 	uint8_t ip_retry;
 	uint8_t mqtt_ready = 0;
+	uint8_t sent_since_flash = 0; 
+	uint32_t last_sent_seq = 0;
 	
 	at_ring_start(); 
 	
@@ -558,7 +565,17 @@ void StartTaskWifi(void *argument)
 			mqtt_result_t rc = send_one(&ce);
 			if (rc == MQTT_OK)
 			{
-				gw_cache_pop();          /* ← 成功才出队 */
+				gw_cache_pop();
+				
+				last_sent_seq = ce.seq; 
+
+				/* M17: 每 10 条存一次 Flash */
+				if (++sent_since_flash >= 10)
+				{
+					sent_since_flash = 0;
+					flash_seq_append(last_sent_seq);  
+				}          /* ← 成功才出队 */
+				
 				continue;                /* 立刻发下一条，不 delay */
 			}
 			else
@@ -572,7 +589,13 @@ void StartTaskWifi(void *argument)
 				continue;
 			}
 		}
-
+		
+		if (sent_since_flash > 0 && last_sent_seq != 0)
+		{
+			printf("FLASH idle flush seq=%lu\r\n", (unsigned long)last_sent_seq);
+			flash_seq_append(last_sent_seq);
+			sent_since_flash = 0;
+		}
 		/* 缓存空，100ms 一查 */
 		osDelay(100);
 	}

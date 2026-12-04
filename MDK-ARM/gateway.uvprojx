@@ -595,6 +595,11 @@
               <FileType>1</FileType>
               <FilePath>../Core/Src/stm32f4xx_hal_msp.c</FilePath>
             </File>
+            <File>
+              <FileName>flash_seq.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\flash_seq.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
