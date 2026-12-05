@@ -22,19 +22,8 @@ from pymodbus.datastore import (
 from pymodbus.framer import FramerType
 
 
-def build_context():
-    """构造 4 个从机上下文。
-
-    返回 (context, values_map)：
-      - context    交给 pymodbus，负责真正应答
-      - values_map 我们自己留一份，用于启动时打印，便于肉眼核对
-
-    values_map 里每个从机的数据刻意做得一眼能分辨：
-      从机1 -> 11 22 33 44
-      从机2 -> 111 222 333 444
-      从机3 -> 1111 2222 3333 4444
-      从机4 -> 11111 22222 33333 44444
-    """
+def build_context(down=None):
+    """构造从机上下文。down 是要模拟掉线的从机号集合。"""
     values_map = {
         1: [11,    22,    33,    44],
         2: [111,   222,   333,   444],
@@ -44,22 +33,22 @@ def build_context():
 
     devices = {}
     for addr, values in values_map.items():
-        # pymodbus 3.16 的 ModbusSequentialDataBlock 是 1 起始：
-        # 传 1 表示「从寄存器 0 开始」，正好对上 Modbus 请求里的 00 00
+        if down and addr in down:
+            continue                              # ← 跳过掉线的从机
         block = ModbusSequentialDataBlock(1, values)
         devices[addr] = ModbusDeviceContext(hr=block, ir=block, co=block, di=block)
 
-    # single=False：按请求里的从机地址去 devices 字典里找对应的从机
     return ModbusServerContext(devices=devices, single=False), values_map
 
 
-async def main(port: str) -> None:
-    context, values_map = build_context()
+async def main(port: str, down=None) -> None:
+    context, values_map = build_context(down)
 
     print(f"[slave] listening on {port} @ 9600 8N1 (slave id 1..4)")
     for addr, v in values_map.items():
+        mark = "  [DOWN]" if (down and addr in down) else ""
         print(f"[slave] slave {addr}: "
-              f"hr[0]={v[0]} hr[1]={v[1]} hr[2]={v[2]} hr[3]={v[3]}")
+              f"hr[0]={v[0]} hr[1]={v[1]} hr[2]={v[2]} hr[3]={v[3]}{mark}")
     print("[slave] Ctrl+C to stop")
 
     try:
@@ -96,9 +85,14 @@ if __name__ == "__main__":
         level=log_level,
     )
     logging.getLogger("pymodbus").setLevel(log_level)
+    down = set()
+    if "--down" in sys.argv:
+        idx = sys.argv.index("--down")
+        if idx + 1 < len(sys.argv):
+            down = {int(x) for x in sys.argv[idx + 1].split(",")}
 
     try:
-        asyncio.run(main(sys.argv[1].upper()))
+        asyncio.run(main(sys.argv[1].upper(), down))
     except KeyboardInterrupt:
         print("\n[slave] stopped")
     except PermissionError:
