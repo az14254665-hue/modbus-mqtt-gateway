@@ -1775,6 +1775,7 @@ return MQTT_ERR_TCP;
 | **正常运行时 `CACHE`** | **0-1**                       |
 
 - **断网瞬间（`PUB: no '>'` → `send fail` → `CIPSTATUS: STATUS:5`）**
+
 ```
 20:20:34.832 « MQTT CONNECTED
 20:20:36.885 « hello 20 STACK: Poll=461 Process=440 HB=53 WIFI=364 CACHE=0 DROP=0
@@ -1796,7 +1797,9 @@ return MQTT_ERR_TCP;
 20:21:36.391 « CIFSR: AT+CIFSR +CIFSR:STAIP,"0.0.0.0" +CIFSR:S+CIFSR:STAIP,"0.0.0.0" +CIFSR:STAMAC,"f0:24:f9:d6:4b:08"  OK
 20:21:37.423 « mqtt_connect fail=2
 ```
+
 **这一段展示了：**
+
 - `PUB: no '>' (len=88)`：`AT+CIPSEND` 没有得到 `>`，说明 TCP 已经断开
 - `CIPSTATUS: STATUS:5`：ESP8266 报告“未连接”
 - `offline cache=7`：进入离线模式，开始缓存
@@ -1823,6 +1826,7 @@ return MQTT_ERR_TCP;
 - `CIFSR: STAIP,"10.183.26.54"`：获取到有效 IP
 - `MQTT reconnected`：MQTT 重新连接成功
 - `CACHE=82 → 35 → 0`：补传正在进行并逐步清零（5 秒内完成）
+
 ### 关键时间点
 
 | 时刻                      | 事件                           |
@@ -1912,3 +1916,246 @@ gateway.ioc              PB0 → GPIO_Output（ESP_RST，初始 High）
 - **Flash 存 `g_seq`（每 10 条写一次）**
 - **掉电续传**
 - **用 `seq` 去重**
+
+# M17 · 掉电续传
+
+## 1. 目标
+
+**拔电源再上电，序号接着上次继续，不重发也不跳号。**
+
+## 2. 三个关键设计决定
+
+| 决策       | 选的                 | 理由                               |
+| -------- | ------------------ | -------------------------------- |
+| **擦除策略** | **追加写，4096 槽位满才擦** | **手册“每 10 条擦一次”会让 Flash 一天多就写坏** |
+| **存什么**  | **最后成功发送的 `seq`**  | **保证不重号；未发送的序号跳过去**              |
+| **写多频繁** | **每条发送成功都写**       | **满足“不重发”，代价是寿命**                |
+
+## 3. 扇区选择
+
+**程序 24.79KB < 48KB，Sector 3（`0x0800C000` - `0x0800FFFF`）空着。**
+
+```clike
+Total RO  Size (Code + RO Data)                25136 (24.55kB)
+Total RW  Size (RW Data + ZI Data)             32864 (32.09kB)
+Total ROM Size (Code + RO Data + RW Data)      25384 (24.79kB)
+```
+
+**这是必须先确认的一步——擦错扇区会擦掉代码。**
+
+## 4. Flash 布局
+
+```
+Sector 3: 0x0800C000 — 0x0800FFFF (16KB)
+
+槽位 0      槽位 1      槽位 2    ...   槽位 4095
+[seq=100]  [seq=101]  [seq=102]       [0xFFFFFFFF]
+                                          ↑
+                                     扫描到这里停止
+```
+
+**上电时顺序扫描，遇到 `0xFFFFFFFF` 停止，前一个就是 `last_seq`。**
+
+**`s_write_idx` = 第一个空槽位的位置。**
+
+## 5. 关键代码
+
+```
+void flash_seq_init(void)
+{
+uint32_t i, v;
+
+s_write_idx = 0;
+s_last_seq  = 0;
+
+for (i = 0; i < FLASH_SEQ_SLOTS; i++)
+{
+v = *(volatile uint32_t *)(FLASH_SEQ_ADDR + i * 4);
+if (v == 0xFFFFFFFF)
+break;
+if (v != 0)                    /* ★ 跳过脏数据 0 */
+s_last_seq = v;
+}
+s_write_idx = i;
+
+printf("FLASH_SEQ: last=%lu used=%lu/%u\r\n",
+       (unsigned long)s_last_seq,
+       (unsigned long)s_write_idx,
+       (unsigned)FLASH_SEQ_SLOTS);
+}
+
+uint8_t flash_seq_append(uint32_t seq)
+{
+HAL_StatusTypeDef st;
+uint32_t addr;
+
+/* 槽位用完 → 擦除扇区，从 0 重来 */
+if (s_write_idx >= FLASH_SEQ_SLOTS)
+{
+s_write_idx = 0;
+if (flash_seq_erase() == 0)
+return 0;
+}
+
+addr = FLASH_SEQ_ADDR + s_write_idx * 4;
+
+HAL_FLASH_Unlock();
+__disable_irq();
+
+st = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, addr, (uint64_t)seq);
+
+__enable_irq();
+HAL_FLASH_Lock();
+
+if (st != HAL_OK)
+{
+printf("FLASH_SEQ: program fail %d\r\n", (int)st);
+return 0;
+}
+
+s_last_seq = seq;
+s_write_idx++;
+return 1;
+}
+
+uint8_t flash_seq_erase(void)
+{
+FLASH_EraseInitTypeDef e;
+uint32_t err = 0;
+HAL_StatusTypeDef st;
+
+e.TypeErase    = FLASH_TYPEERASE_SECTORS;
+e.Banks        = FLASH_BANK_1;
+e.Sector       = FLASH_SECTOR_3;
+e.NbSectors    = 1;
+e.VoltageRange = FLASH_VOLTAGE_RANGE_3;
+
+HAL_FLASH_Unlock();
+__disable_irq();
+
+st = HAL_FLASHEx_Erase(&e, &err);
+
+__enable_irq();
+HAL_FLASH_Lock();
+
+if (st != HAL_OK)
+{
+printf("FLASH_SEQ: erase fail %d err=%lu\r\n",
+       (int)st, (unsigned long)err);
+return 0;
+}
+return 1;
+}
+```
+
+- **`flash_seq_erase` 里 `__disable_irq()` / `__enable_irq()` 为什么必须**（擦除期间 Flash 不可访问，中断向量表也在 Flash，中断进来会 stall）
+- **`VoltageRange = FLASH_VOLTAGE_RANGE_3`**（3.3V 供电，32 位并行编程）
+- **`FLASH_TYPEPROGRAM_WORD`**（32 位写）
+
+## 6. 实测数据
+
+| 项               | 数值                                                    |
+| --------------- | ----------------------------------------------------- |
+| **`last` 恢复精度** | **414 = 断电前最后一条**                                     |
+| **`used` 累积**   | **19：54：09 → 19：56：04（115 秒）**                        |
+| **写入频率**        | **约 1 条/秒**                                           |
+| **扇区擦除验证**      | **`used=20/20` 后自动擦除，`used` 重置**                      |
+| **Flash 寿命估算**  | **4096 槽位 / 1 条每秒 = 68 分钟擦一次 → 一年约 7700 次 → 约 1.3 年** |
+
+**首次上电 `FLASH_SEQ: last=0 used=0/4096`**
+
+```
+19:21:49.970 « FLASH_SEQ: last=0 used=0/4096
+19:21:49.974 « hello 0 STACK: Poll=489 Process=463 HB=70 WIFI=629 CACHE=0 DROP=0
+```
+
+**断电重启 `FLASH_SEQ: last=414 used=116/4096`**
+
+```
+19:54:09.024 « FLASH_SEQ: last=309 used=17/4096
+19:55:57.779 « FLASH idle flush seq=410
+19:55:58.908 « FLASH idle flush seq=411
+19:55:59.936 « FLASH idle flush seq=412
+19:56:01.067 « FLASH idle flush seq=413
+19:56:02.097 « FLASH idle flush seq=414
+19:56:04.417 « FLASH_SEQ: last=414 used=116/4096
+```
+
+## 7. 踩过的两个坑
+
+### 坑 1：`last_sent_seq` 漏赋值，Flash 里写了一堆 0
+
+**现象：**
+
+```
+19:36:57  FLASH_SEQ: last=820 used=82/4096
+19:38:13  FLASH_SEQ: last=0   used=88/4096
+```
+
+**根因：加了 `last_sent_seq` 变量，但 `flash_seq_append(last_sent_seq)` 用的是未赋值的 0。**
+
+**修：加 `last_sent_seq = ce.seq;`。**
+
+**顺手加保险：`flash_seq_init` 扫描时跳过 0。**
+
+**教训：用了新变量，必须确认它在使用前被赋值。**
+
+### 坑 2：想用“3 秒空闲”判断一批数据发完，结果永远等不到
+
+**设计意图：4 条数据一批发完后，等 3 秒无新数据再补写。**
+
+**实际：数据是**一条一条**陆续到（约 1 秒一条），`last_send_tick` 每秒更新，`HAL_GetTick() - last_send_tick` 永远小于 3000。**
+
+**现象：**
+
+```
+19:49:38.206 « FLASH_SEQ: last=1279 used=506/4096
+19:49:39.287 « S1: r0=11 r1=22 r2=33 r3=44  [1014]
+19:49:40.231 « hello 4
+19:49:40.359 « S2: r0=111 r1=222 r2=333 r3=444  [2095]
+19:49:41.431 « S3: r0=1111 r1=2222 r2=3333 r3=4444  [3167]
+19:49:42.232 « hello 8
+19:49:42.504 « S4: r0=11111 r1=22222 r2=33333 r3=44444  [4239]
+19:49:43.233 « STACK: Poll=461 Process=440 HB=53 WIFI=537 CACHE=4 DROP=0
+...
+19:49:56.255 « hello 36
+```
+
+**结果：补写从不触发，`FLASH idle flush` 一条都不打印。**
+
+**修：去掉时间判断，`CACHE` 空 + `sent_since_flash > 0` 就补写。**
+
+**修改后：**
+
+```
+19:52:09.121 « FLASH idle flush seq=207
+19:52:09.629 « FLASH idle flush seq=208
+19:52:10.654 « FLASH idle flush seq=209
+19:52:11.790 « FLASH idle flush seq=210
+19:52:12.828 « FLASH idle flush seq=211
+19:52:13.861 « FLASH idle flush seq=212
+```
+
+**教训：“一批数据”不一定成批到达，先看实际时序再设计条件。**
+
+## 8. 已知隐患
+
+| 隐患                  | 后果              | 怎么处理                           |
+| ------------------- | --------------- | ------------------------------ |
+| **每条写，1.3 年寿命**     | **长期运行会磨损**     | **实产换 FRAM/EEPROM，或降频到每 10 条** |
+| **只有 1 份数据，没有备份**   | **写坏就丢**        | **双槽位备份（A/B）**                 |
+| **擦除 100-200ms 阻塞** | **Modbus 采样延迟** | **可接受，但值得记录**                  |
+| **没有 CRC 校验**       | **读出错值不会被发现**   | **加 magic + CRC**              |
+
+## 9. 代码位置 / 下一步
+
+```
+Core/Inc/flash_seq.h     Flash 接口 + 地址宏
+Core/Src/flash_seq.c     追加写 + 扫描恢复 + 擦除
+Core/Src/freertos.c      MX_FREERTOS_Init 里 flash_seq_init + g_seq 恢复
+                         主循环里每成功一条 flash_seq_append
+```
+
+**下一步（M18）：端到端测量。**
+
+
