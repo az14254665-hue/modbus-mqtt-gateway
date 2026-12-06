@@ -30,12 +30,17 @@ void flash_seq_init(void)
 	       (unsigned long)s_last_seq,
 	       (unsigned long)s_write_idx,
 	       (unsigned)FLASH_SEQ_SLOTS);
+		   
+	CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+	DWT->CYCCNT = 0;
+	DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 }
 
 uint8_t flash_seq_append(uint32_t seq)
 {
 	HAL_StatusTypeDef st;
 	uint32_t addr;
+	uint32_t c0, cyc;
 
 	/* 槽位用完 → 擦除扇区，从 0 重来 */
 	if (s_write_idx >= FLASH_SEQ_SLOTS)
@@ -47,6 +52,8 @@ uint8_t flash_seq_append(uint32_t seq)
 
 	addr = FLASH_SEQ_ADDR + s_write_idx * 4;
 
+	c0 = DWT->CYCCNT;
+
 	HAL_FLASH_Unlock();
 	__disable_irq();
 
@@ -54,6 +61,12 @@ uint8_t flash_seq_append(uint32_t seq)
 
 	__enable_irq();
 	HAL_FLASH_Lock();
+
+	cyc = DWT->CYCCNT - c0;
+
+	/* 超过 200us 才打印，正常应该是 16-100us */
+	if (cyc > 20000)
+		printf("FLASH write %lu us\r\n", (unsigned long)(cyc / 100));
 
 	if (st != HAL_OK)
 	{

@@ -216,6 +216,14 @@ void StartTaskHeartbeat(void *argument)
   /* Infinite loop */
   for(;;)
   {		
+	 static uint32_t last_tick_print = 0;
+
+    if (HAL_GetTick() - last_tick_print >= 60000)
+    {
+        last_tick_print = HAL_GetTick();
+        printf("TICK60: %lu\r\n", (unsigned long)HAL_GetTick());
+    }
+	  
 		if((i % 4) == 0)
 			printf("hello %lu\r\n", (unsigned long)i);
 		
